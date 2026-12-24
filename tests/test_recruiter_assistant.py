@@ -637,7 +637,10 @@ def test_grounded_recruiter_generation_uses_low_reasoning_only_for_verified_prov
     if expected_effort is None:
         assert calls[0] == {}
     else:
-        assert calls[0] == {"reasoning_effort": expected_effort}
+        assert calls[0] == {
+            "reasoning_effort": expected_effort,
+            "response_format": {"type": "json_object"},
+        }  
 
 
 @pytest.mark.parametrize(

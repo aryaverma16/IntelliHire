@@ -368,7 +368,8 @@ def _fit_evidence_to_request_budget(
     context_questions: list[str],
     evidence: list[EvidenceChunk],
     max_request_bytes: int,
-    max_completion_tokens: int,
+    max_completion_tokens: int,response_format: dict | None = None,
+reasoning_effort: str | None = None,
 ) -> tuple[list[EvidenceChunk], str, int]:
     """Select a relevant cited subset that fits the exact serialized request budget."""
     safe_question = _clean_text(question, limit=MAX_QUESTION_CHARS)
@@ -377,8 +378,16 @@ def _fit_evidence_to_request_budget(
     selected: list[EvidenceChunk] = []
     user_message = _serialize_user_payload(safe_question, safe_context, selected)
     request_size = len(json.dumps(
-        _request_payload(model, system_message, user_message, max_completion_tokens), ensure_ascii=False
-    ).encode("utf-8"))
+        _request_payload(
+            model,
+            system_message,
+            user_message,
+            max_completion_tokens,
+            response_format,
+            reasoning_effort,
+        ),
+        ensure_ascii=False,
+    ).encode("utf-8"))   
     if request_size > max_request_bytes:
         raise AssistantProviderError(
             "The recruiter assistant request exceeds its configured size limit.",
@@ -392,7 +401,15 @@ def _fit_evidence_to_request_budget(
         candidate = [*selected, item]
         candidate_message = _serialize_user_payload(safe_question, safe_context, candidate)
         candidate_size = len(json.dumps(
-            _request_payload(model, system_message, candidate_message, max_completion_tokens), ensure_ascii=False
+            _request_payload(
+                model,
+                system_message,
+                candidate_message,
+                max_completion_tokens,
+                response_format,
+                reasoning_effort,
+            ),
+            ensure_ascii=False,
         ).encode("utf-8"))
         if candidate_size <= max_request_bytes:
             selected.append(item)
@@ -1208,6 +1225,9 @@ def generate_grounded_answer(
         "For every claim, including interpretations, cite one or more exact source_ids from the evidence. For a "
         "candidate-specific claim, include applicant_ref exactly as given on its evidence and cite evidence for that "
         "same applicant only. Never combine different applicants in one claim; write separate claims when comparing. "
+        "Copy applicant_ref verbatim from the cited evidence, not from the question. "
+        'For example, if the evidence has "applicant_ref": "Applicant 1", '
+        'the corresponding claim must contain "applicant_ref": "Applicant 1". '
         "For job-wide claims use applicant_ref=null. Source IDs provide traceability, not proof of entailment. Do not cite "
         "stale/unavailable artifacts as current. If evidence is insufficient, return answer_status=insufficient_evidence "
         "and explain what evidence is missing. Return JSON only with keys answer_status and claims; each claim has "
@@ -1237,6 +1257,8 @@ def generate_grounded_answer(
         max_request_bytes = _provider_request_budget()
     model = getattr(provider, "model", "configured-model")
     max_completion_tokens = getattr(provider, "max_completion_tokens", _provider_completion_token_budget())
+    reasoning_effort = _verified_recruiter_reasoning_effort(provider)
+    response_format = {"type": "json_object"} if reasoning_effort is not None else None
     safe_context = [_clean_text(item, limit=500) for item in (context_questions or [])[-5:]]
     safe_question = _clean_text(question, limit=MAX_QUESTION_CHARS)
     safe_evidence, user_payload, request_size = _fit_evidence_to_request_budget(
@@ -1247,6 +1269,8 @@ def generate_grounded_answer(
         evidence=safe_evidence,
         max_request_bytes=max_request_bytes,
         max_completion_tokens=max_completion_tokens,
+        response_format=response_format,
+        reasoning_effort=reasoning_effort,
     )
     evidence_counts: dict[str, int] = {}
     for item in safe_evidence:
@@ -1258,13 +1282,16 @@ def generate_grounded_answer(
     if not safe_evidence:
         logger.info("Recruiter assistant provider skipped: category=no_evidence_within_request_budget")
         return _parse_grounded_response('{"answer_status":"insufficient_evidence","claims":[]}', [])
-    reasoning_effort = _verified_recruiter_reasoning_effort(provider)
     if reasoning_effort is None:
-        content = provider.complete(system_message=system, user_message=user_payload)
+        content = provider.complete(
+            system_message=system,
+            user_message=user_payload,
+        )
     else:
         content = provider.complete(
             system_message=system,
             user_message=user_payload,
+            response_format=response_format,
             reasoning_effort=reasoning_effort,
         )
     return _parse_grounded_response(content, safe_evidence)
