@@ -229,7 +229,25 @@ def test_jd_contextual_alias_and_conflicting_language_stays_unclassified():
     assert any(skill.name == "PyTorch" for skill in result.preferred_skills)
     assert {skill.name for skill in result.mentioned_skills} >= {"AWS", "Docker", "Java"}
 
+def test_jd_preserves_alternative_skill_groups():
+    
 
+    result = analyze_job_description(
+        "Required skills:\nPython or Java\nSQL",
+        title="Software Developer",
+    )
+
+    skills = {
+        skill.name: skill
+        for skill in result.required_skills
+    }
+
+    assert skills["Python"].alternative_group is not None
+    assert (
+        skills["Python"].alternative_group
+        == skills["Java"].alternative_group
+    )
+    assert skills["SQL"].alternative_group is None
 def test_api_persists_structured_resume_and_jd_analysis_with_authorized_retrieval(
     client, db_session, monkeypatch, tmp_path
 ):

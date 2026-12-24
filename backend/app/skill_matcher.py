@@ -75,10 +75,21 @@ def match_skills(resume: Any, job: Any) -> dict:
                 continue
             if key in requirements:
                 if kind == "required":
-                    requirements[key].update({"name": canonical(name), "kind": kind, "category": skill.get("category"), "evidence": ev})
+                    requirements[key].update({
+                        "name": canonical(name),
+                        "kind": kind,
+                        "category": skill.get("category"),
+                        "evidence": ev,
+                        "alternative_group": skill.get("alternative_group"),
+                    })
                 continue
-            requirements[key] = {"name": canonical(name), "kind": kind, "category": skill.get("category"), "evidence": ev}
-
+            requirements[key] = {
+                "name": canonical(name),
+                "kind": kind,
+                "category": skill.get("category"),
+                "evidence": ev,
+                "alternative_group": skill.get("alternative_group"),
+            }           
     unique_unclassified = {}
     for item in unclassified:
         key = (item.source, canonical(item.skill_name).casefold())
@@ -87,14 +98,63 @@ def match_skills(resume: Any, job: Any) -> dict:
 
     matched_required, missing_required, matched_preferred, missing_preferred, other = [], [], [], [], []
     details = []
+    grouped_requirements = {}
+
     for key, req in requirements.items():
+        group = req.get("alternative_group")
+        group_key = (
+            (req["kind"], "alternative", group)
+            if group
+            else (req["kind"], "single", key)
+        )
+        grouped_requirements.setdefault(group_key, []).append((key, req))
+
+    for members in grouped_requirements.values():
+        matched_members = [
+            (key, req)
+            for key, req in members
+            if key in candidate
+        ]
+
+        key, req = matched_members[0] if matched_members else members[0]
         cand = candidate.get(key)
-        detail = SkillMatchDetail(skill_name=req["name"], category=req.get("category"), requirement_type=req["kind"], matched=bool(cand), candidate_has_evidence=bool(cand), resume_classification=cand["classification"] if cand else None, resume_evidence=cand["evidence"] if cand else [], job_evidence=req["evidence"], note="Evidence indicates a mention; proficiency is not inferred." if cand else None)
+
+        names = [item["name"] for _, item in members]
+        label = req["name"] if cand else " or ".join(names)
+
+        note = (
+            "Evidence indicates a mention; proficiency is not inferred."
+            if cand else None
+        )
+
+        if len(members) > 1:
+            note = (
+                "Alternative requirement: " + " or ".join(names)
+                + (". Satisfied by " + req["name"] if cand else ". No alternative evidenced.")
+            )
+
+        detail = SkillMatchDetail(
+            skill_name=label,
+            category=req.get("category"),
+            requirement_type=req["kind"],
+            matched=bool(cand),
+            candidate_has_evidence=bool(cand),
+            resume_classification=cand["classification"] if cand else None,
+            resume_evidence=cand["evidence"] if cand else [],
+            job_evidence=[
+                evidence
+                for _, member in members
+                for evidence in member["evidence"]
+            ],
+            note=note,
+        )
+
         details.append(detail)
+
         if req["kind"] == "required":
             (matched_required if cand else missing_required).append(detail)
         else:
-            (matched_preferred if cand else missing_preferred).append(detail)
+            (matched_preferred if cand else missing_preferred).append(detail)   
     mentioned_job = {_canonical_key(_data(x).get("name", "")) for x in job_data.get("mentioned_skills") or []}
     for key, cand in candidate.items():
         if key in mentioned_job and key not in requirements:

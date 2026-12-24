@@ -773,3 +773,25 @@ def test_recruiter_reanalysis_refreshes_source_status_without_generating_depende
     assert "Video transcript:** Not available" in rendered
     assert "Video intelligence:** Analysis not available" in rendered
     assert not any(method == "POST" and path.startswith("/applications/9/") for method, path in calls)
+
+
+def test_unique_evidence_text():
+    from streamlit_app.app import _unique_evidence_text
+
+    evidence = [
+        {"text": "Python experience"},
+        {"text": "Python experience"},
+        {"text": "Python  experience"},
+        {"text": "Machine learning"},
+        {"text": ""},
+        {},
+        "SQL experience",
+    ]
+
+    assert list(_unique_evidence_text(evidence)) == [
+        "Python experience",
+        "Machine learning",
+        "SQL experience",
+    ]
+
+    assert list(_unique_evidence_text(None)) == []

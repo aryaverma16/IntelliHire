@@ -122,7 +122,27 @@ def test_generic_jd_and_resume_words_do_not_create_job_relevance_score():
     assert result["score"] is None
     assert result["breakdown"]["relevant_keywords"]["availability_status"] == "unavailable"
 
+def test_ats_alternative_skills_count_as_one_requirement():
+    resume = _resume()
 
+    job = {
+        "required_skills": [
+            {
+                "name": name,
+                "category": "Programming Languages",
+                "text": "Python or Java",
+                "requirement_type": "required",
+                "classification": "explicit",
+                "alternative_group": "language_1",
+            }
+            for name in ("Python", "Java")
+        ]
+    }
+
+    result = calculate_evidence_ats_score(resume, job)
+
+    assert result["components"]["mandatory_skill_evidence"] == 100
+    assert result["components"]["relevant_keywords"] == 100
 def test_ats_breakdown_has_normalized_contribution_and_unavailability_reason():
     result = calculate_evidence_ats_score(_resume(), _job())
     available = [item for item in result["breakdown"].values() if item["availability_status"] == "available"]
@@ -135,7 +155,7 @@ def test_scoring_stopwords_are_configurable_and_part_of_fingerprint(monkeypatch)
     monkeypatch.setenv("INTELLIHIRE_SCORING_STOPWORDS", '["python"]')
     config = get_scoring_configuration()
     assert "python" in config.generic_keyword_stopwords
-    assert config.scoring_version == "1.2"
+    assert config.scoring_version == "1.4"
     resume, job = _resume(), _job()
     before = score_fingerprint(resume, job, "text", _matching(), config)
     monkeypatch.setenv("INTELLIHIRE_SCORING_STOPWORDS", '["python", "sql"]')
@@ -168,7 +188,7 @@ def test_experience_missing_dates_and_no_records_are_not_assumed_zero_duration()
 
 def test_weighted_score_renormalizes_unavailable_and_validates_inputs():
     result = calculate_overall_score({"ats_score": 80, "semantic_similarity": None, "mandatory_skill_coverage": 100, "preferred_skill_coverage": None, "experience_relevance": 50}, DEFAULT_OVERALL_WEIGHTS)
-    assert result["overall_score"] == pytest.approx(85.83)
+    assert result["overall_score"] == pytest.approx(80.0)
     assert "semantic_similarity" in result["unavailable_components"]
     assert round(sum(result["contributions"].values()), 2) == pytest.approx(result["overall_score"])
     assert calculate_overall_score({"ats_score": 0}, {"ats_score": 0})["overall_score"] is None
@@ -236,7 +256,7 @@ def test_score_api_persistence_auth_scope_staleness_and_version_history(client, 
     job_description = job.description
     resume_data["analysis_versions"] = {"resume_analyzer": RESUME_ANALYZER_VERSION, "skill_catalog": "1.2"}
     resume_data["analysis_source_fingerprint"] = resume_analysis_source_fingerprint(resume_text)
-    job_data["analysis_versions"] = {"jd_analyzer": "1.2", "skill_catalog": "1.2"}
+    job_data["analysis_versions"] = {"jd_analyzer": "1.3", "skill_catalog": "1.2"}
     job_data["analysis_source_fingerprint"] = jd_analysis_source_fingerprint(job_title, job_description)
     resume = Resume(candidate_id=candidate_a["id"], filename="resume.pdf", file_path="synthetic/test.pdf", extracted_text=resume_text, structured_analysis=resume_data)
     job.structured_analysis = job_data
@@ -255,6 +275,12 @@ def test_score_api_persistence_auth_scope_staleness_and_version_history(client, 
     assert client.get(path, headers=other_candidate_auth).status_code == 404
     assert client.get("/applications/999999/score", headers=auth_a).status_code == 404
     assert client.get(path, headers=auth_a).status_code == 404
+    report_path = f"/applications/{app_record.id}/report"
+
+    assert client.get(report_path, headers=auth_a).status_code == 404
+    assert client.get(report_path, headers=auth_b).status_code == 404
+    assert client.get(report_path, headers=candidate_auth).status_code == 403
+    assert client.get(report_path, headers=other_candidate_auth).status_code == 403
     assert client.post(path, headers=other_candidate_auth).status_code == 404
     assert client.post(path, headers=auth_b).status_code == 404
     candidate_generated = client.post(path, headers=candidate_auth)
@@ -266,6 +292,19 @@ def test_score_api_persistence_auth_scope_staleness_and_version_history(client, 
     generated = client.post(path, headers=auth_a)
     assert generated.status_code == 200, generated.text
     assert generated.json()["overall_score"] is not None
+    report = client.get(report_path, headers=auth_a)
+    assert report.status_code == 200, report.text
+
+    report_data = report.json()
+
+    assert report_data["candidate_name"] == candidate_a["name"]
+    assert report_data["job_title"] == job.title
+    assert report_data["overall_score"] == generated.json()["overall_score"]
+    assert report_data["strengths"] == generated.json()["strengths"]
+    assert report_data["skill_gaps"] == generated.json()["skill_gaps"]
+    assert report_data["summary"]
+    assert report_data["generated_at"]
+    assert report_data["is_stale"] is False
     assert client.get(path, headers=candidate_auth).status_code == 200
     assert refresh_calls == [False, False]
     stale_before = client.get(path, headers=auth_a).json()["is_stale"]
@@ -274,14 +313,18 @@ def test_score_api_persistence_auth_scope_staleness_and_version_history(client, 
     resume.extracted_text = "Changed source document evidence"
     db_session.commit()
     assert client.get(path, headers=auth_a).json()["is_stale"] is True
+    stale_report = client.get(report_path, headers=auth_a)
+    assert stale_report.status_code == 200
+    assert stale_report.json()["is_stale"] is True
+    assert "outdated" in stale_report.json()["summary"].lower()
     refreshed = client.post(path + "?force=true", headers=auth_a)
     assert refreshed.status_code == 200 and refreshed.json()["is_stale"] is False
     assert refresh_calls[-1] is True
-    changed_config = ScoringConfiguration("1.3", dict(DEFAULT_OVERALL_WEIGHTS), {"mandatory_skill_evidence": .4, "relevant_keywords": .2, "experience_project_relevance": .2, "resume_structure": .1, "education_certification": .1})
+    changed_config = ScoringConfiguration("1.5", dict(DEFAULT_OVERALL_WEIGHTS), {"mandatory_skill_evidence": .4, "relevant_keywords": .2, "experience_project_relevance": .2, "resume_structure": .1, "education_certification": .1})
     monkeypatch.setattr(api_main, "get_scoring_configuration", lambda: changed_config)
     assert client.get(path, headers=auth_a).json()["is_stale"] is True
     newer = client.post(path, headers=auth_a)
-    assert newer.status_code == 200 and newer.json()["scoring_version"] == "1.3"
+    assert newer.status_code == 200 and newer.json()["scoring_version"] == "1.5"
     assert db_session.query(CandidateScore).filter_by(application_id=app_record.id).count() == 2
 
 
@@ -313,3 +356,34 @@ def test_score_generation_reports_unavailable_phase4_matching(client, db_session
     response = client.post(f"/applications/{application.id}/score", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 422
     assert response.json()["detail"] == "Semantic matching did not produce a result."
+
+
+def test_report_handles_incomplete_analysis():
+    from backend.app.candidate_report import generate_candidate_report
+
+    result = analyze_candidate_score(
+        application_id=1,
+        candidate_id=1,
+        job_id=1,
+        resume=_resume(),
+        job={"job_title": "Engineer"},
+        raw_resume_text="candidate resume",
+        matching=_matching(),
+    )
+
+    from backend.app.schemas import CandidateScoreResponse
+
+    now = datetime.now(timezone.utc)
+    result.update(created_at=now, calculated_at=now, is_stale=False)
+
+    score = CandidateScoreResponse(**result)
+
+    report = generate_candidate_report(
+        score=score,
+        candidate_name="Test Candidate",
+        job_title="Engineer",
+    )
+
+    assert report.analysis_status in {"partial", "incomplete"}
+    assert "incomplete or partial" in report.summary
+    assert report.overall_score == score.overall_score

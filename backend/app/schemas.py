@@ -400,7 +400,7 @@ class JobSkillRequirement(SkillEvidence):
     requirement_type: Literal["required", "preferred", "mentioned"] = "mentioned"
     classification_confidence: float = Field(default=0.35, ge=0, le=1)
     classification_evidence: str | None = None
-
+    alternative_group: str | None = None
 
 class ExperienceRequirement(BaseModel):
     minimum_years: float | None = None
@@ -639,3 +639,10 @@ class InterviewPreparationResponse(BaseModel):
     job_title: str
     questions: list[InterviewPreparationQuestion]
     warnings: list[str] = Field(default_factory=list)
+
+
+class CandidateReportResponse(CandidateScoreResponse):
+    candidate_name: str
+    job_title: str
+    summary: str
+    generated_at: datetime   

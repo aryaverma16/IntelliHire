@@ -84,7 +84,28 @@ def test_skill_matching_aliases_dedupes_and_calculates_coverage():
     assert result["missing_mandatory_skills"][0].skill_name == "Python"
     assert result["matched_mandatory_skills"][0].resume_evidence
 
+def test_alternative_skills_satisfy_one_requirement():
+    resume = ResumeIntelligence(
+        technical_skills={
+            "Programming Languages": [_skill("Python")]
+        }
+    )
 
+    python = _req("Python", "required")
+    java = _req("Java", "required")
+
+    python.alternative_group = "language_1"
+    java.alternative_group = "language_1"
+
+    job = JobDescriptionIntelligence(
+        required_skills=[python, java]
+    )
+
+    result = match_skills(resume, job)
+
+    assert result["mandatory_skill_coverage"] == 100
+    assert len(result["matched_mandatory_skills"]) == 1
+    assert not result["missing_mandatory_skills"]
 def test_skill_matching_ambiguous_and_no_requirements_warns():
     resume = ResumeIntelligence(technical_skills={"Programming Languages": [_skill("Python", "mentioned")]})
     job = JobDescriptionIntelligence(mentioned_skills=[_req("Python", "mentioned")])
@@ -121,7 +142,7 @@ def test_matching_api_scopes_users_and_reuses_saved_result(client, db_session, m
     db_session.add(application); db_session.flush()
     resume_text = "Python engineer"
     resume_analysis = {"technical_skills": {}, "analysis_versions": {"resume_analyzer": RESUME_ANALYZER_VERSION, "skill_catalog": "1.2"}, "analysis_source_fingerprint": resume_analysis_source_fingerprint(resume_text)}
-    job_analysis = {"required_skills": [], "preferred_skills": [], "mentioned_skills": [], "analysis_versions": {"jd_analyzer": "1.2", "skill_catalog": "1.2"}, "analysis_source_fingerprint": jd_analysis_source_fingerprint(job.title, job.description)}
+    job_analysis = {"required_skills": [], "preferred_skills": [], "mentioned_skills": [], "analysis_versions": {"jd_analyzer": "1.3", "skill_catalog": "1.2"}, "analysis_source_fingerprint": jd_analysis_source_fingerprint(job.title, job.description)}
     db_session.add(Resume(candidate_id=candidate_a["id"], filename="resume.pdf", file_path="synthetic/resume.pdf", extracted_text=resume_text, structured_analysis=resume_analysis))
     job.structured_analysis = job_analysis
     db_session.commit()
@@ -207,7 +228,7 @@ def test_matching_and_scoring_endpoints_serialize_numeric_skill_coverages(client
         "required_skills": [{"name": "Python", "category": "Programming Languages", "classification": "explicit", "requirement_type": "required", "text": "Python required"}],
         "preferred_skills": [], "mentioned_skills": [], "responsibilities": [{"text": "Build data APIs and production services"}],
         "domain_knowledge": [], "education_requirements": [], "certifications": [], "extraction_warnings": [],
-        "analysis_versions": {"jd_analyzer": "1.2", "skill_catalog": "1.2"},
+        "analysis_versions": {"jd_analyzer": "1.3", "skill_catalog": "1.2"},
         "analysis_source_fingerprint": jd_analysis_source_fingerprint(job.title, job.description),
     }
     db_session.add(job); db_session.flush()

@@ -68,12 +68,12 @@ def test_matching_fingerprint_changes_when_a_relevant_algorithm_version_changes(
 
 def test_scoring_fingerprint_changes_when_matching_fingerprint_changes():
     resume_text, resume, job_text, job = _current_sources()
-    config = ScoringConfiguration("1.2", dict(DEFAULT_OVERALL_WEIGHTS), dict(DEFAULT_ATS_WEIGHTS))
+    config = ScoringConfiguration("1.4", dict(DEFAULT_OVERALL_WEIGHTS), dict(DEFAULT_ATS_WEIGHTS))
     matching = {"source_hash": "a" * 64, "version_metadata": matching_artifact_versions(resume, job, resume_text, "Data Engineer", job_text)}
     before = score_fingerprint(resume, job, resume_text, matching, config, "Data Engineer", job_text)
     changed = {**matching, "source_hash": "b" * 64}
     assert before != score_fingerprint(resume, job, resume_text, changed, config, "Data Engineer", job_text)
-    assert scoring_version_metadata(resume, job)["algorithms"]["candidate_scoring"] == "1.2"
+    assert scoring_version_metadata(resume, job)["algorithms"]["candidate_scoring"] == "1.4"
 
 
 @pytest.mark.parametrize(

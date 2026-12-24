@@ -52,6 +52,7 @@ from .schemas import (
     ApplicationStatusUpdate,
     CandidateSummary,
     CandidateScoreResponse,
+    CandidateReportResponse,
     UnifiedCandidateEvaluationResponse,
     CandidateRankingItem,
     JobCreate,
@@ -76,6 +77,7 @@ from .schemas import (
 from .semantic_matching import analyze_resume_against_jd
 from .matching_service import analyze_match, matching_artifact_versions, matching_result_is_stale, source_fingerprint
 from .candidate_scoring import analyze_candidate_score, score_fingerprint
+from .candidate_report import generate_candidate_report
 from .candidate_scoring import calculate_evidence_ats_score, evaluate_experience_relevance
 from .scoring_config import get_scoring_configuration
 from .unified_scoring import calculate_unified_score, unified_source_fingerprints, UnifiedScoreInputError
@@ -2474,3 +2476,41 @@ def get_candidate_score(
         or matching_result_is_stale(matching, resume_data, job_data, resume.extracted_text or "", job.title, job.description)
     )
     return _candidate_score_response(record, is_stale=stale)
+
+
+@app.get(
+    "/applications/{application_id}/report",
+    response_model=CandidateReportResponse,
+)
+def get_candidate_report(
+    application_id: int,
+    user: User = Depends(require_roles("recruiter")),
+    db: Session = Depends(get_db),
+):
+    application = _matching_accessible_application(
+        application_id, user, db
+    )
+
+    score = get_candidate_score(
+        application_id, user=user, db=db
+    )
+
+    candidate = db.query(User).filter(
+        User.id == application.candidate_id
+    ).first()
+
+    job = db.query(Job).filter(
+        Job.id == application.job_id
+    ).first()
+
+    if candidate is None or job is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Candidate or job not found.",
+        )
+
+    return generate_candidate_report(
+        score=score,
+        candidate_name=candidate.name,
+        job_title=job.title,
+    )

@@ -11,11 +11,11 @@ from .analysis_versions import CANDIDATE_SCORING_VERSION
 # evaluated. Versioned rows preserve the historical Phase 5.0 result.
 SCORING_VERSION = CANDIDATE_SCORING_VERSION
 DEFAULT_OVERALL_WEIGHTS = {
-    "ats_score": 0.30,
-    "semantic_similarity": 0.30,
-    "mandatory_skill_coverage": 0.25,
-    "preferred_skill_coverage": 0.10,
-    "experience_relevance": 0.05,
+    "ats_score": 0.50,
+    "semantic_similarity": 0.50,
+    "mandatory_skill_coverage": 0.0,
+    "preferred_skill_coverage": 0.0,
+    "experience_relevance": 0.0,
 }
 DEFAULT_ATS_WEIGHTS = {
     "mandatory_skill_evidence": 0.40,

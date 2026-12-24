@@ -177,7 +177,37 @@ def _keyword_relevance(job: dict, resume: dict, stopwords: frozenset[str]) -> tu
             "relevance_category": category,
             "matched": bool(candidate),
         })
-    return round(matched / len(target) * 100, 2), evidence, None
+        alternative_groups = {}
+
+    for bucket in ("required_skills", "preferred_skills"):
+        for item in job.get(bucket) or []:
+            requirement = _data(item)
+            group = requirement.get("alternative_group")
+            name = requirement.get("name")
+
+            if group and name in target:
+                alternative_groups.setdefault(
+                    (bucket, group), set()
+                ).add(name)
+
+    grouped_names = set()
+    total_units = len(target)
+
+    for names in alternative_groups.values():
+        if len(names) < 2 or names & grouped_names:
+            continue
+
+        matched_count = sum(
+            name in resume_skill_evidence
+            for name in names
+        )
+
+        matched -= matched_count
+        matched += int(matched_count > 0)
+        total_units -= len(names) - 1
+        grouped_names.update(names)
+
+    return round(matched / total_units * 100, 2), evidence, None
 
 
 def _score_record(data: dict, target_terms: set[str]) -> tuple[float, list[str], str]:

@@ -1097,6 +1097,64 @@ def recruiter_dashboard(user: dict):
                         handle_api_failure(technical_response, "Could not load detailed resume scoring evidence.")
                     else:
                         _render_candidate_score(technical_response.json())
+            with st.expander("Candidate Resume Report", expanded=False):
+                st.caption(
+                    "Resume-based decision support for recruiter review."
+                )
+                if st.button(
+                    "Refresh resume score",
+                    key=f"refresh_report_score_{application['id']}",
+                ):
+                    with st.spinner("Refreshing resume score..."):
+                        score_response = api_request(
+                            "POST",
+                            f"/applications/{application['id']}/score?force=true",
+                            token=token,
+                            timeout=60,
+                        )
+
+                    if score_response.status_code == 200:
+                        st.success("Score refreshed. Open the candidate report.")
+                    else:
+                        handle_api_failure(
+                            score_response,
+                            "Could not refresh resume score.",
+                        )
+                if st.button(
+                    "View candidate report",
+                    key=f"candidate_report_{application['id']}",
+                ):
+                    report_response = api_request(
+                        "GET",
+                        f"/applications/{application['id']}/report",
+                        token=token,
+                        timeout=30,
+                    )
+
+                    if report_response.status_code == 404:
+                        st.info("Generate candidate scoring before viewing the report.")
+                    elif report_response.status_code != 200:
+                        handle_api_failure(
+                            report_response,
+                            "Could not load candidate report.",
+                        )
+                    else:
+                        report_data = report_response.json()
+
+                        st.text(report_data["candidate_name"])
+                        st.text(report_data["job_title"])
+
+                        if report_data.get("is_stale"):
+                            st.warning("Report is outdated. Refresh the scoring first.")
+                        else:
+                            st.markdown("#### Executive summary")
+                            st.text(report_data["summary"])
+                            _render_candidate_score(report_data)
+
+                            st.caption(
+                                "Skill gaps indicate missing evidence, "
+                                "not necessarily missing ability."
+                            )
 
 
 def _format_score(value):
@@ -1390,7 +1448,20 @@ def _render_unified_evaluation(data: dict):
     for warning in data.get("warnings") or []:
         st.warning(warning)
 
+def _unique_evidence_text(items):
+    seen = set()
 
+    for item in items or []:
+        text = item.get("text") if isinstance(item, dict) else str(item)
+
+        if not text:
+            continue
+
+        key = " ".join(text.split())
+
+        if key not in seen:
+            seen.add(key)
+            yield text
 def _render_candidate_score(data: dict):
     st.markdown("#### Technical scoring breakdown (supporting evidence only)")
     st.caption("These details support the two-component evaluation. Legacy mandatory/preferred coverage and experience values are not separate final scoring components.")
@@ -1445,24 +1516,21 @@ def _render_candidate_score(data: dict):
     with st.expander(f"Strengths ({len(data.get('strengths') or [])})"):
         for item in data.get("strengths") or []:
             st.markdown(f"**{item.get('label') or item.get('type')}**")
-            for evidence in item.get("evidence") or []:
-                text = evidence.get("text") if isinstance(evidence, dict) else str(evidence)
-                if text:
-                    st.caption(text)
+            for text in _unique_evidence_text(item.get("evidence")):
+                st.caption(text)   
     with st.expander(f"Skill gaps ({len(data.get('skill_gaps') or [])})"):
         for item in data.get("skill_gaps") or []:
             st.write(item.get("skill_name", "Unspecified skill"))
-            for evidence in item.get("job_evidence") or []:
-                st.caption("JD: " + evidence.get("text", ""))
+        for text in _unique_evidence_text(item.get("job_evidence")):
+                st.caption("JD: " + text)
+                
     with st.expander(f"Areas to verify ({len(data.get('verification_items') or [])})"):
         for item in data.get("verification_items") or []:
             st.write(item.get("reason", "Review supporting evidence."))
             if item.get("skill_name"):
                 st.caption("Skill: " + item["skill_name"])
-            for evidence in item.get("evidence") or []:
-                text = evidence.get("text") if isinstance(evidence, dict) else str(evidence)
-                if text:
-                    st.caption(text)
+        for text in _unique_evidence_text(item.get("evidence")):
+                st.caption(text)    
     with st.expander("Additional evidence references"):
         evidence = data.get("evidence") or {}
         for category in ("matching", "experience"):
@@ -1472,8 +1540,8 @@ def _render_candidate_score(data: dict):
                 for item in values:
                     if isinstance(item, dict):
                         st.write(item.get("skill_name") or item.get("title") or item.get("source_type") or "Evidence")
-                        for excerpt in item.get("resume_evidence") or item.get("evidence") or []:
-                            st.caption(excerpt.get("text", "") if isinstance(excerpt, dict) else str(excerpt))
+                        for text in _unique_evidence_text(item.get("resume_evidence") or item.get("evidence")):
+                            st.caption(text)
     for warning in data.get("warnings") or []:
         st.warning(warning)
 

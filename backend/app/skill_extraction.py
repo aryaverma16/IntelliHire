@@ -218,7 +218,30 @@ def group_skills(skills: list[SkillEvidence]) -> dict[str, list[SkillEvidence]]:
         grouped.setdefault(skill.category, []).append(skill)
     return {category: values for category, values in grouped.items() if values}
 
+def _detect_alternative_groups(line, skills):
+    groups = {}
+    ordered = sorted(
+        skills,
+        key=lambda skill: skill.references[0].start_offset or 0,
+    )
 
+    for left, right in zip(ordered, ordered[1:]):
+        left_end = left.references[0].end_offset
+        right_start = right.references[0].start_offset
+
+        if left_end is None or right_start is None:
+            continue
+
+        connector = line[left_end:right_start].strip()
+
+        if re.fullmatch(r"or", connector, re.I):
+            group = groups.get(left.name) or (
+                f"alternative:{line.strip().casefold()}:{left.name}"
+            )
+            groups[left.name] = group
+            groups[right.name] = group
+
+    return groups
 def skills_for_jd(text: str, source_section: str | None = None) -> list[JobSkillRequirement]:
     """Classify skills only when local language or a clear section heading supports it."""
     output: list[JobSkillRequirement] = []
@@ -241,6 +264,7 @@ def skills_for_jd(text: str, source_section: str | None = None) -> list[JobSkill
         if re.match(r"^(?:responsibilities|what you(?:'|’)ll do|about the role|benefits|company overview|job description)\s*:?$", line.strip(" :*-"), re.I):
             heading_context = None
         line_skills = find_skills(line, source_section=source_section)
+        alternative_groups = _detect_alternative_groups(line, line_skills)   
         for skill in line_skills:
             ref = skill.references[0]
             position = ref.start_offset or 0
@@ -286,6 +310,7 @@ def skills_for_jd(text: str, source_section: str | None = None) -> list[JobSkill
                 requirement_type=requirement,
                 classification_confidence=confidence,
                 classification_evidence=classification_evidence,
+                 alternative_group=alternative_groups.get(skill.name),
                 references=[EvidenceItem(
                     **reference.model_dump(exclude={"start_offset", "end_offset"}),
                     start_offset=(reference.start_offset or 0) + full_offset,
