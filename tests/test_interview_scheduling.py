@@ -68,3 +68,67 @@ def test_create_interview_schedule(client, db_session):
 
     assert new_schedule.id != schedule.id
     assert new_schedule.status == "pending"
+    from backend.app.interview_scheduling import has_interview_conflict
+
+    assert has_interview_conflict(
+        db_session,
+        recruiter["id"],
+        candidate["id"],
+        new_schedule.scheduled_at + timedelta(minutes=15),
+        30,
+    ) is True
+
+    assert has_interview_conflict(
+        db_session,
+        recruiter["id"],
+        candidate["id"],
+        new_schedule.scheduled_at + timedelta(minutes=30),
+        30,
+    ) is False   
+    second_candidate = register_user(client)
+
+    second_application = Application(
+        job_id=job.id,
+        candidate_id=second_candidate["id"],
+    )
+
+    db_session.add(second_application)
+    db_session.flush()
+
+    with pytest.raises(ValueError):
+        create_interview_schedule(
+            db_session,
+            second_application.id,
+            new_schedule.scheduled_at + timedelta(minutes=15),
+        )
+
+    assert get_active_interview(
+        db_session, second_application.id
+    ) is None
+    second_recruiter = register_user(client, role="recruiter")
+
+    second_job = Job(
+        recruiter_id=second_recruiter["id"],
+        title="Data Scientist",
+        description="Python and statistics",
+    )
+    db_session.add(second_job)
+    db_session.flush()
+
+    third_application = Application(
+        job_id=second_job.id,
+        candidate_id=candidate["id"],
+    )
+    db_session.add(third_application)
+    db_session.flush()
+
+    with pytest.raises(ValueError):
+        create_interview_schedule(
+            db_session,
+            third_application.id,
+            new_schedule.scheduled_at + timedelta(minutes=15),
+        )
+
+    assert get_active_interview(
+        db_session, third_application.id
+    ) is None
