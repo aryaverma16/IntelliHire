@@ -485,3 +485,57 @@ class RevokedToken(Base):
 
     jti = Column(String(64), primary_key=True)
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class InterviewSchedule(Base):
+    __tablename__ = "interview_schedules"
+    __table_args__ = (
+        Index(
+            "uq_interview_schedules_active_application",
+            "application_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'accepted')"),
+            sqlite_where=text("status IN ('pending', 'accepted')")
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    application_id = Column(
+        Integer,
+        ForeignKey("applications.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    scheduled_at = Column(
+        DateTime(timezone=True),
+        nullable=False
+    )
+
+    duration_minutes = Column(
+        Integer,
+        default=30,
+        nullable=False
+    )
+
+    meeting_link = Column(String, nullable=True)
+
+    status = Column(
+        String,
+        default="pending",
+        nullable=False
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    responded_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    application = relationship("Application")

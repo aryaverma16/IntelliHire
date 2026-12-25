@@ -646,3 +646,20 @@ class CandidateReportResponse(CandidateScoreResponse):
     job_title: str
     summary: str
     generated_at: datetime   
+
+
+class InterviewScheduleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    application_id: int
+    scheduled_at: datetime
+    duration_minutes: int
+    meeting_link: str | None = None
+    status: Literal["pending", "accepted", "declined"]
+    created_at: datetime
+    responded_at: datetime | None = None
+
+
+class InterviewScheduleUpdate(BaseModel):
+    status: Literal["accepted", "declined"]    
