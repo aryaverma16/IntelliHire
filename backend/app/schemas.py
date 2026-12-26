@@ -645,7 +645,7 @@ class CandidateReportResponse(CandidateScoreResponse):
     candidate_name: str
     job_title: str
     summary: str
-    generated_at: datetime   
+    generated_at: datetime
 
 
 class InterviewScheduleResponse(BaseModel):
@@ -656,10 +656,10 @@ class InterviewScheduleResponse(BaseModel):
     scheduled_at: datetime
     duration_minutes: int
     meeting_link: str | None = None
-    status: Literal["pending", "accepted", "declined"]
+    status: Literal["pending", "accepted", "declined" , "expired"]
     created_at: datetime
     responded_at: datetime | None = None
 
 
 class InterviewScheduleUpdate(BaseModel):
-    status: Literal["accepted", "declined"]    
+    status: Literal["accepted", "declined"]

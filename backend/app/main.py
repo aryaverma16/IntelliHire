@@ -45,6 +45,7 @@ from .document_extraction import DocumentParsingError, extract_resume_document
 from .jd_intelligence import analyze_job_description
 from .analysis_versions import JD_ANALYZER_VERSION, RESUME_ANALYZER_VERSION, SKILL_CATALOG_VERSION, VIDEO_EVIDENCE_SCORING_VERSION, UNIFIED_SCORING_VERSION, jd_analysis_source_fingerprint, jd_source_versions, resume_analysis_source_fingerprint, resume_source_versions, scoring_version_metadata, source_analyses_are_current
 from .models import AccountSetupToken, Application, CandidateScore, Job, MatchingResult, Resume, RevokedToken, User, VideoIntroduction, VideoTranscriptAnalysis, VideoEvidenceScore, UnifiedCandidateEvaluation
+from .models import InterviewSchedule
 from .resume_analyzer import analyze_resume_intelligence
 from .schemas import (
     ApplicationCreate,
@@ -73,12 +74,20 @@ from .schemas import (
     RecruiterAssistantRequest,
     RecruiterAssistantResponse,
     InterviewPreparationResponse,
+    InterviewScheduleResponse,
+    InterviewScheduleUpdate,
 )
 from .semantic_matching import analyze_resume_against_jd
 from .matching_service import analyze_match, matching_artifact_versions, matching_result_is_stale, source_fingerprint
 from .candidate_scoring import analyze_candidate_score, score_fingerprint
 from .candidate_report import generate_candidate_report
 from .candidate_scoring import calculate_evidence_ats_score, evaluate_experience_relevance
+from .interview_scheduling import (
+    automatically_schedule_interview,
+    expire_pending_interviews,
+    get_active_interview,
+    lock_interview_participants,
+)
 from .scoring_config import get_scoring_configuration
 from .unified_scoring import calculate_unified_score, unified_source_fingerprints, UnifiedScoreInputError
 from .video_service import VideoServiceError, extract_audio_wav, inspect_video, resolve_storage_key, save_video_upload
@@ -2204,8 +2213,40 @@ def update_application_status(
     )
     if application is None:
         raise HTTPException(status_code=404, detail="Application not found.")
-    application.status = update.status
-    db.commit()
+
+    try:
+        lock_interview_participants(
+            db,
+            recruiter.id,
+            application.candidate_id,
+        )
+        db.refresh(application)
+        expire_pending_interviews(db, application.id)
+        if update.status == "shortlisted":
+            if get_active_interview(db, application.id) is None:
+                automatically_schedule_interview(db, application.id)
+
+            application.status = "interview_scheduled"
+
+        elif update.status == "interview_scheduled":
+            if get_active_interview(db, application.id) is None:
+                raise ValueError("No active interview exists.")
+
+            application.status = update.status
+
+        else:
+            application.status = update.status
+
+        db.commit()
+
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
     db.refresh(application)
     return application
 
@@ -2514,3 +2555,113 @@ def get_candidate_report(
         candidate_name=candidate.name,
         job_title=job.title,
     )
+
+
+@app.get(
+    "/applications/{application_id}/interview-schedule",
+    response_model=InterviewScheduleResponse,
+)
+def get_interview_schedule(
+    application_id: int,
+    user: User = Depends(require_roles("recruiter", "candidate")),
+    db: Session = Depends(get_db),
+):
+    application = (
+        db.query(Application)
+        .join(Job, Job.id == Application.job_id)
+        .filter(Application.id == application_id)
+    )
+
+    if user.role == "recruiter":
+        application = application.filter(Job.recruiter_id == user.id)
+    else:
+        application = application.filter(Application.candidate_id == user.id)
+
+    application = application.first()
+
+    if application is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Application not found.",
+        )
+
+    schedule = (
+        db.query(InterviewSchedule)
+        .filter(InterviewSchedule.application_id == application_id)
+        .order_by(InterviewSchedule.id.desc())
+        .first()
+    )
+
+    if schedule is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Interview has not been scheduled.",
+        )
+
+    return schedule
+
+
+@app.patch(
+    "/applications/{application_id}/interview-schedule/{schedule_id}",
+    response_model=InterviewScheduleResponse,
+)
+def respond_to_interview(
+    application_id: int,
+    schedule_id: int,
+    update: InterviewScheduleUpdate,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    application = (
+        db.query(Application)
+        .filter(
+            Application.id == application_id,
+            Application.candidate_id == candidate.id,
+        )
+        .first()
+    )
+
+    if application is None:
+        raise HTTPException(404, "Application not found.")
+
+    try:
+        job = db.get(Job, application.job_id)
+
+        lock_interview_participants(
+            db, job.recruiter_id, candidate.id
+        )
+
+        schedule = get_active_interview(db, application_id)
+
+        if schedule is None or schedule.id != schedule_id:
+            raise ValueError("Interview is no longer active.")
+
+        if schedule.status != "pending":
+            raise ValueError("Interview has already been answered.")
+
+        if schedule.scheduled_at <= datetime.now(timezone.utc):
+            expire_pending_interviews(db, application_id)
+            db.commit()
+            raise HTTPException(
+                status_code=409,
+                detail="This assessment invitation has expired.",
+            )
+
+        schedule.status = update.status
+        schedule.responded_at = datetime.now(timezone.utc)
+
+        if update.status == "declined":
+            application.status = "reviewing"
+
+        db.commit()
+
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+    db.refresh(schedule)
+    return schedule

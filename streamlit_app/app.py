@@ -1,6 +1,8 @@
 from pathlib import Path
 from html import escape
 import sys
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
@@ -710,11 +712,14 @@ def recruiter_dashboard(user: dict):
     applications = applications_response.json()
     statuses = [str(item.get("status", "")).casefold() for item in applications]
     shortlisted_count = sum(status == "shortlisted" for status in statuses)
+    scheduled_count = sum(status == "interview_scheduled" for status in statuses)
     pending_count = sum(status in {"applied", "reviewing", "pending", "submitted"} for status in statuses)
+
     _dashboard_metrics([
         ("Jobs posted", len(jobs), "Published jobs in your workspace"),
         ("Total applicants", len(applications), "Applications to your jobs"),
-        ("Shortlisted", shortlisted_count, "Applications marked shortlisted"),
+        ("Shortlisted", shortlisted_count, "Awaiting assessment scheduling"),
+        ("Assessments scheduled", scheduled_count, "Applications marked assessment scheduled"),
         ("Pending review", pending_count, "Applied or reviewing status"),
     ])
 
@@ -919,14 +924,19 @@ def recruiter_dashboard(user: dict):
 
             current_status = str(application.get("status") or "unknown")
             valid_next_statuses = ["reviewing", "shortlisted", "interview_scheduled", "rejected", "hired"]
-            # Keep the saved status visible even when it is an initial or
-            # legacy value that cannot be submitted as a transition.
             choices = list(dict.fromkeys([current_status, *valid_next_statuses]))
+
+            status_key = f"status_{application['id']}"
+            saved_status_key = f"saved_status_{application['id']}"
+
+            if st.session_state.get(saved_status_key) != current_status:
+                st.session_state[status_key] = current_status
+                st.session_state[saved_status_key] = current_status
+
             selected = st.selectbox(
                 "Update status",
                 choices,
-                index=0,
-                key=f"status_{application['id']}",
+                key=status_key,
             )
             status_col, resume_col, analysis_col, match_col, score_col = st.columns(5)
             if status_col.button("Save status", key=f"save_status_{application['id']}"):
@@ -942,9 +952,45 @@ def recruiter_dashboard(user: dict):
                     if response is None or response.status_code != 200:
                         handle_api_failure(response, "Could not update application status.")
                     else:
-                        st.session_state["application_status_flash"] = (application["id"], selected)
+                        updated_status = response.json()["status"]
+                        st.session_state["application_status_flash"] = (
+                            application["id"],
+                            updated_status,
+                        )
+                        st.session_state.pop(saved_status_key, None)
                         st.rerun()
+            with st.expander("Written assessment schedule", expanded=False):
+                schedule_response = api_request(
+                    "GET",
+                    f"/applications/{application['id']}/interview-schedule",
+                    token=token,
+                )
 
+                if schedule_response is not None and schedule_response.status_code == 200:
+                    schedule = schedule_response.json()
+
+                    st.write("**Scheduled time:**", _format_assessment_time(schedule["scheduled_at"]))
+                    st.write("**Duration:**", f"{schedule['duration_minutes']} minutes")
+                    st.write("**Candidate response:**", schedule["status"].capitalize())
+
+                    if schedule["status"] == "pending":
+                        if datetime.fromisoformat(schedule["scheduled_at"]) <= datetime.now(timezone.utc):
+                            st.warning("The assessment invitation has expired.")
+                        else:
+                            st.info("Awaiting candidate response.")
+                    elif schedule["status"] == "accepted":
+                        st.success("The candidate has accepted the assessment.")
+                    elif schedule["status"] == "declined":
+                        st.warning("The candidate has declined the assessment.")
+
+                elif schedule_response is not None and schedule_response.status_code == 404:
+                    st.info("Shortlist the candidate to automatically schedule a written assessment.")
+
+                else:
+                    handle_api_failure(
+                        schedule_response,
+                        "Could not load the assessment schedule."
+                    )
             download_key = f"resume_download_{application['id']}"
             if resume_col.button("Load resume", key=f"load_resume_{application['id']}"):
                 resume_response = api_request(
@@ -1517,20 +1563,20 @@ def _render_candidate_score(data: dict):
         for item in data.get("strengths") or []:
             st.markdown(f"**{item.get('label') or item.get('type')}**")
             for text in _unique_evidence_text(item.get("evidence")):
-                st.caption(text)   
+                st.caption(text)
     with st.expander(f"Skill gaps ({len(data.get('skill_gaps') or [])})"):
         for item in data.get("skill_gaps") or []:
             st.write(item.get("skill_name", "Unspecified skill"))
         for text in _unique_evidence_text(item.get("job_evidence")):
                 st.caption("JD: " + text)
-                
+
     with st.expander(f"Areas to verify ({len(data.get('verification_items') or [])})"):
         for item in data.get("verification_items") or []:
             st.write(item.get("reason", "Review supporting evidence."))
             if item.get("skill_name"):
                 st.caption("Skill: " + item["skill_name"])
         for text in _unique_evidence_text(item.get("evidence")):
-                st.caption(text)    
+                st.caption(text)
     with st.expander("Additional evidence references"):
         evidence = data.get("evidence") or {}
         for category in ("matching", "experience"):
@@ -1842,7 +1888,10 @@ def _candidate_interview_preparation(applications: list[dict], jobs: list[dict],
         "use your own accurate experience. Your preparation is private to your account and is not shown to recruiters."
     )
 
-
+def _format_assessment_time(scheduled_at: str) -> str:
+    scheduled = datetime.fromisoformat(scheduled_at)
+    local_time = scheduled.astimezone(ZoneInfo("Asia/Kolkata"))
+    return local_time.strftime("%d %b %Y, %I:%M %p IST")
 def candidate_dashboard(user: dict):
     token = st.session_state["access_token"]
     _dashboard_welcome(
@@ -2010,7 +2059,7 @@ def candidate_dashboard(user: dict):
         ("Interviews", interview_count, "Interview-stage statuses recorded"),
         ("Pending", pending_count, "Applications awaiting a later status"),
     ])
-    st.caption("Interview counts reflect application statuses recorded by the platform; separate interview scheduling is not available.")
+    st.caption("Written assessments are automatically scheduled after recruiter approval. View and respond to your assessment invitation below.")
     if not applications:
         st.info("You have not applied to any jobs yet.")
     _candidate_interview_preparation(applications, jobs, token)
@@ -2021,6 +2070,61 @@ def candidate_dashboard(user: dict):
             st.markdown(f"### {job_title}")
             _status_pill(application.get("status", "unknown"))
             st.caption(f"Applied: {application['applied_at']}")
+            with st.expander("Written assessment", expanded=True):
+                schedule_path = f"/applications/{application['id']}/interview-schedule"
+                schedule_response = api_request(
+                    "GET", schedule_path, token=token
+                )
+
+                if schedule_response is not None and schedule_response.status_code == 200:
+                    schedule = schedule_response.json()
+
+                    st.write("**Scheduled time:**", _format_assessment_time(schedule["scheduled_at"]))
+                    st.write("**Duration:**", f"{schedule['duration_minutes']} minutes")
+                    st.write("**Status:**", schedule["status"].capitalize())
+                    scheduled_at = datetime.fromisoformat(schedule["scheduled_at"])
+
+                    if schedule["status"] == "pending":
+                        if scheduled_at <= datetime.now(timezone.utc):
+                            st.warning("This assessment invitation has expired.")
+                        else:
+                            accept_col, decline_col = st.columns(2)
+
+                            accepted = accept_col.button(
+                                "Accept assessment",
+                                key=f"accept_assessment_{schedule['id']}"
+                            )
+
+                            declined = decline_col.button(
+                                "Decline assessment",
+                                key=f"decline_assessment_{schedule['id']}"
+                            )
+
+                            if accepted or declined:
+                                response = api_request(
+                                    "PATCH",
+                                    f"{schedule_path}/{schedule['id']}",
+                                    token=token,
+                                    json={
+                                        "status": "accepted" if accepted else "declined"
+                                    },
+                                )
+
+                                if response is not None and response.status_code == 200:
+                                    st.rerun()
+                                else:
+                                    handle_api_failure(
+                                        response,
+                                        "Could not update your assessment invitation."
+                                    )
+                elif schedule_response is not None and schedule_response.status_code == 404:
+                    st.info("No written assessment has been scheduled yet.")
+
+                else:
+                    handle_api_failure(
+                        schedule_response,
+                        "Could not load your assessment schedule."
+                    )
             with st.expander("Resume score for this application", expanded=False):
                 # Load from the API on demand instead of retaining a score that
                 # may have become stale after a resume or JD reanalysis.

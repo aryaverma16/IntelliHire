@@ -22,6 +22,8 @@ class FakeResponse:
 
 def _fake_api_for(role):
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         if path == "/users/me":
             return FakeResponse(
                 200,
@@ -105,6 +107,8 @@ def test_recruiter_can_generate_and_view_two_component_combined_score(monkeypatc
     calls = []
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         calls.append((method, path))
         if path == "/users/me":
             return FakeResponse(200, {"id": 4, "name": "Recruiter", "email": "recruiter@example.test", "role": "recruiter"})
@@ -176,6 +180,8 @@ def _assistant_dashboard_app(monkeypatch, request_log, assistant_status=200, job
     ]
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         if path == "/users/me":
             return FakeResponse(200, {"id": 4, "name": "Recruiter", "email": "r@example.test", "role": "recruiter"})
         if path == "/jobs":
@@ -296,6 +302,8 @@ def test_unscored_ranking_row_posts_to_its_application_evaluation_endpoint(monke
 
 def test_candidate_dashboard_renders_video_upload_controls(monkeypatch):
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         if path == "/users/me":
             return FakeResponse(200, {"id": 42, "name": "Candidate", "email": "candidate@example.test", "role": "candidate"})
         if path == "/resumes/42":
@@ -328,6 +336,8 @@ def test_candidate_dashboard_counts_interview_status_and_labels_supporting_score
     }
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         if path == "/users/me":
             return FakeResponse(200, {"id": 42, "name": "Candidate", "email": "candidate@example.test", "role": "candidate"})
         if path == "/resumes/42":
@@ -363,6 +373,8 @@ def _candidate_apply_dashboard(monkeypatch, *, resume_available, applications=No
     state = {"applications": list(applications or [])}
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         calls.append((method, path, kwargs.get("json")))
         if path == "/users/me":
             return FakeResponse(200, {"id": 42, "name": "Candidate", "email": "candidate@example.test", "role": "candidate"})
@@ -428,6 +440,8 @@ def _recruiter_status_dashboard(monkeypatch):
     state = {"status": "applied"}
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         calls.append((method, path, kwargs.get("json")))
         if path == "/users/me":
             return FakeResponse(200, {"id": 4, "name": "Recruiter", "email": "recruiter@example.test", "role": "recruiter"})
@@ -444,7 +458,7 @@ def _recruiter_status_dashboard(monkeypatch):
         if path in {"/applications/9/match", "/applications/9/unified-score", "/applications/9/video", "/applications/9/video-score"}:
             return FakeResponse(404, {"detail": "No saved analysis."})
         if method == "PATCH" and path == "/applications/9/status":
-            state["status"] = kwargs["json"]["status"]
+            state["status"] = "interview_scheduled" if kwargs["json"]["status"] == "shortlisted" else kwargs["json"]["status"]
             return FakeResponse(200, {"id": 9, "status": state["status"]})
         if path == "/auth/logout":
             return FakeResponse(204, {})
@@ -476,8 +490,8 @@ def test_recruiter_status_selector_saves_only_an_explicit_change(monkeypatch):
     assert not app.exception
     patches = [call for call in calls if call[0] == "PATCH" and call[1] == "/applications/9/status"]
     assert patches == [("PATCH", "/applications/9/status", {"status": "shortlisted"})]
-    assert state["status"] == "shortlisted"
-    assert any("status updated to shortlisted" in str(item.value).casefold() for item in app.success)
+    assert state["status"] == "interview_scheduled"
+    assert any("status updated to interview scheduled" in str(item.value).casefold() for item in app.success)
 
 
 def test_unopened_applicant_details_do_not_fetch_per_application_analysis(monkeypatch):
@@ -517,7 +531,8 @@ def test_unopened_applicant_details_do_not_fetch_per_application_analysis(monkey
     next(button for button in app.button if button.label == "Load applicant details").click().run(timeout=30)
     assert not app.exception
     after_open_detail_calls = [path for _, path in calls if path.startswith(detail_prefixes)]
-    assert len(after_open_detail_calls) == 5
+    assert len(after_open_detail_calls) == 6
+    assert "/applications/9/interview-schedule" in after_open_detail_calls
     assert "/applications/9/match" in after_open_detail_calls
 
 
@@ -541,6 +556,8 @@ def test_recruiter_dashboard_renders_saved_video_intelligence(monkeypatch):
     }
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         if path == "/users/me":
             return FakeResponse(200, {"id": 4, "name": "Recruiter", "email": "recruiter@example.test", "role": "recruiter"})
         if path == "/jobs":
@@ -611,6 +628,8 @@ def test_recruiter_dashboard_renders_saved_video_evidence_score_without_generati
     }
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         calls.append((method, path))
         if path == "/users/me":
             return FakeResponse(200, {"id": 4, "name": "Recruiter", "email": "recruiter@example.test", "role": "recruiter"})
@@ -665,6 +684,8 @@ def test_candidate_can_reanalyse_resume_and_status_refreshes(monkeypatch):
     analysis = {"is_stale": False, "technical_skills": {}}
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         calls.append((method, path, token))
         if path == "/users/me":
             return FakeResponse(200, {"id": 42, "name": "Candidate", "email": "candidate@example.test", "role": "candidate"})
@@ -697,6 +718,8 @@ def test_candidate_can_reanalyse_resume_and_status_refreshes(monkeypatch):
 
 def test_candidate_reanalysis_failure_displays_backend_detail(monkeypatch):
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         if path == "/users/me":
             return FakeResponse(200, {"id": 42, "name": "Candidate", "email": "candidate@example.test", "role": "candidate"})
         if path == "/resumes/42":
@@ -726,6 +749,8 @@ def test_recruiter_reanalysis_refreshes_source_status_without_generating_depende
     current_job_analysis = {"is_stale": False, "required_skills": [], "preferred_skills": [], "mentioned_skills": []}
 
     def request(method, path, *, token=None, **kwargs):
+        if method == "GET" and path.endswith("/interview-schedule"):
+            return FakeResponse(404, {"detail": "Interview has not been scheduled."})
         calls.append((method, path))
         if path == "/users/me":
             return FakeResponse(200, {"id": 4, "name": "Recruiter", "email": "recruiter@example.test", "role": "recruiter"})
