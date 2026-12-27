@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class UserRegister(BaseModel):
@@ -663,3 +663,108 @@ class InterviewScheduleResponse(BaseModel):
 
 class InterviewScheduleUpdate(BaseModel):
     status: Literal["accepted", "declined"]
+
+
+class AssessmentQuestionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    position: int
+    question_type: Literal["mcq", "short_answer"]
+    question_text: str
+    options: list[str] | None = None
+    marks: int
+
+
+class WrittenAssessmentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    schedule_id: int
+    status: str
+    total_marks: int
+    created_at: datetime
+    questions: list[AssessmentQuestionResponse]
+
+
+class GeneratedAssessmentQuestion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    question_type: Literal["mcq", "short_answer"]
+    question_text: str = Field(min_length=10, max_length=2000)
+    options: list[str] | None = None
+    correct_answer: str = Field(min_length=1, max_length=4000)
+    grading_criteria: str | None = None
+    marks: Literal[1, 2]
+    @model_validator(mode="after")
+    def validate_question(self):
+        if self.question_type == "mcq":
+            if self.options is None or len(self.options) != 4:
+                raise ValueError("MCQs must have exactly four options.")
+
+            if any(not option.strip() for option in self.options):
+                raise ValueError("Options cannot be empty.")
+
+            if len({option.strip().casefold() for option in self.options}) != 4:
+                raise ValueError("MCQ options must be distinct.")
+
+            if self.correct_answer not in self.options:
+                raise ValueError("Correct answer must match an option.")
+
+            if self.marks != 1:
+                raise ValueError("MCQs must carry one mark.")
+
+        else:
+            if self.options is not None:
+                raise ValueError("Short answers cannot have options.")
+
+            if not self.grading_criteria:
+                raise ValueError("Grading criteria are required.")
+
+            if self.marks != 2:
+                raise ValueError("Short answers must carry two marks.")
+
+        return self
+
+
+class GeneratedAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    questions: list[GeneratedAssessmentQuestion] = Field(
+        min_length=15,
+        max_length=15,
+    )
+
+
+    @model_validator(mode="after")
+    def validate_assessment(self):
+        mcqs = [
+            q for q in self.questions
+            if q.question_type == "mcq"
+        ]
+
+        short_answers = [
+            q for q in self.questions
+            if q.question_type == "short_answer"
+        ]
+
+        if len(mcqs) != 10 or len(short_answers) != 5:
+            raise ValueError(
+                "Assessment must contain 10 MCQs and 5 short answers."
+            )
+
+        question_texts = {
+            " ".join(q.question_text.casefold().split())
+            for q in self.questions
+        }
+
+        if len(question_texts) != 15:
+            raise ValueError("Duplicate questions are not allowed.")
+
+        if sum(q.marks for q in self.questions) != 20:
+            raise ValueError("Total assessment marks must be 20.")
+
+        return self

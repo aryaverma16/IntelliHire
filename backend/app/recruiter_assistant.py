@@ -31,6 +31,7 @@ MAX_PROVIDER_REQUEST_BYTES = 65_536
 DEFAULT_PROVIDER_MAX_COMPLETION_TOKENS = 1_024
 MIN_PROVIDER_MAX_COMPLETION_TOKENS = 128
 MAX_PROVIDER_MAX_COMPLETION_TOKENS = 2_048
+MAX_EXPLICIT_COMPLETION_TOKENS = 4_096
 _WORD_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+#.\-]{1,}")
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d ()-]{7,}\d)(?!\w)")
@@ -387,7 +388,7 @@ reasoning_effort: str | None = None,
             reasoning_effort,
         ),
         ensure_ascii=False,
-    ).encode("utf-8"))   
+    ).encode("utf-8"))
     if request_size > max_request_bytes:
         raise AssistantProviderError(
             "The recruiter assistant request exceeds its configured size limit.",
@@ -745,7 +746,7 @@ class OpenAICompatibleProvider:
         if (
             isinstance(self.max_completion_tokens, bool)
             or not isinstance(self.max_completion_tokens, int)
-            or not MIN_PROVIDER_MAX_COMPLETION_TOKENS <= self.max_completion_tokens <= MAX_PROVIDER_MAX_COMPLETION_TOKENS
+            or not MIN_PROVIDER_MAX_COMPLETION_TOKENS <= self.max_completion_tokens <= MAX_EXPLICIT_COMPLETION_TOKENS
         ):
             raise AssistantConfigurationError("The configured recruiter AI output-token limit is invalid.")
 

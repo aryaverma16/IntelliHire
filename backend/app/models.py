@@ -539,3 +539,69 @@ class InterviewSchedule(Base):
     )
 
     application = relationship("Application")
+
+
+class WrittenAssessment(Base):
+    __tablename__ = "written_assessments"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    schedule_id = Column(
+        Integer,
+        ForeignKey("interview_schedules.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+
+    status = Column(String, default="generated", nullable=False)
+
+    total_marks = Column(Integer, nullable=False)
+
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    schedule = relationship("InterviewSchedule")
+
+    questions = relationship(
+        "AssessmentQuestion",
+        back_populates="assessment",
+        cascade="all, delete-orphan",
+        order_by="AssessmentQuestion.position",
+    )
+
+
+class AssessmentQuestion(Base):
+    __tablename__ = "assessment_questions"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "assessment_id",
+            "position",
+            name="uq_assessment_question_position",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    assessment_id = Column(
+        Integer,
+        ForeignKey("written_assessments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    position = Column(Integer, nullable=False)
+    question_type = Column(String, nullable=False)
+    question_text = Column(Text, nullable=False)
+    options = Column(STRUCTURED_JSON, nullable=True)
+    correct_answer = Column(Text, nullable=False)
+    grading_criteria = Column(Text, nullable=True)
+    marks = Column(Integer, nullable=False)
+
+    assessment = relationship(
+        "WrittenAssessment",
+        back_populates="questions",
+    )

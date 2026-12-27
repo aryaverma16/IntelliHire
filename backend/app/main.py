@@ -5,7 +5,7 @@ import tempfile
 import traceback
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import (
@@ -45,7 +45,7 @@ from .document_extraction import DocumentParsingError, extract_resume_document
 from .jd_intelligence import analyze_job_description
 from .analysis_versions import JD_ANALYZER_VERSION, RESUME_ANALYZER_VERSION, SKILL_CATALOG_VERSION, VIDEO_EVIDENCE_SCORING_VERSION, UNIFIED_SCORING_VERSION, jd_analysis_source_fingerprint, jd_source_versions, resume_analysis_source_fingerprint, resume_source_versions, scoring_version_metadata, source_analyses_are_current
 from .models import AccountSetupToken, Application, CandidateScore, Job, MatchingResult, Resume, RevokedToken, User, VideoIntroduction, VideoTranscriptAnalysis, VideoEvidenceScore, UnifiedCandidateEvaluation
-from .models import InterviewSchedule
+from .models import InterviewSchedule, WrittenAssessment
 from .resume_analyzer import analyze_resume_intelligence
 from .schemas import (
     ApplicationCreate,
@@ -76,6 +76,7 @@ from .schemas import (
     InterviewPreparationResponse,
     InterviewScheduleResponse,
     InterviewScheduleUpdate,
+    WrittenAssessmentResponse,
 )
 from .semantic_matching import analyze_resume_against_jd
 from .matching_service import analyze_match, matching_artifact_versions, matching_result_is_stale, source_fingerprint
@@ -119,6 +120,11 @@ from .recruiter_assistant import (
     restore_scoped_candidate_names,
     ranking_ordinal,
     safe_candidate_display_name,
+)
+from .written_assessment import (
+    AssessmentGenerationError,
+    generate_written_assessment,
+    store_written_assessment,
 )
 from .interview_preparation import (
     InterviewPreparationInputError,
@@ -2600,7 +2606,73 @@ def get_interview_schedule(
 
     return schedule
 
+def _build_written_assessment_evidence(
+    db: Session,
+    application: Application,
+) -> list[dict]:
 
+    resume = (
+        db.query(Resume)
+        .filter(Resume.candidate_id == application.candidate_id)
+        .first()
+    )
+
+    job = db.get(Job, application.job_id)
+
+    if resume is None or job is None:
+        raise ValueError("Required assessment evidence is unavailable.")
+
+    resume_analysis = (
+        resume.structured_analysis
+        if isinstance(resume.structured_analysis, dict)
+        else None
+    )
+
+    job_analysis = (
+        job.structured_analysis
+        if isinstance(job.structured_analysis, dict)
+        else None
+    )
+
+    evidence, _ = build_interview_evidence(
+        resume_analysis=resume_analysis,
+        resume_text=resume.extracted_text,
+        job_analysis=job_analysis,
+        job_title=job.title,
+        job_description=job.description,
+        resume_analysis_current=bool(
+            resume_analysis and _resume_is_currently_analyzed(resume)
+        ),
+        job_analysis_current=bool(
+            job_analysis and _job_is_currently_analyzed(job)
+        ),
+    )
+
+    return sorted(
+        evidence,
+        key=lambda item: item["source_type"] != "job_description",
+    )
+def _generate_and_store_assessment(
+    db: Session,
+    application: Application,
+    schedule_id: int,
+) -> None:
+
+    evidence = _build_written_assessment_evidence(
+        db, application
+    )
+
+    db.rollback()
+
+    generated = generate_written_assessment(evidence)
+
+    store_written_assessment(
+        db,
+        schedule_id,
+        generated,
+    )
+
+    db.commit()
 @app.patch(
     "/applications/{application_id}/interview-schedule/{schedule_id}",
     response_model=InterviewScheduleResponse,
@@ -2662,6 +2734,139 @@ def respond_to_interview(
     except SQLAlchemyError:
         db.rollback()
         raise
+    if update.status == "accepted":
+        try:
+                      _generate_and_store_assessment(
+                db, application, schedule_id
+            )
 
+        except Exception as exc:
+            db.rollback()
+
+            logger.warning(
+                "Written assessment generation failed: "
+                "schedule_id=%s error_type=%s",
+                schedule_id,
+                type(exc).__name__,
+            )
     db.refresh(schedule)
     return schedule
+
+
+@app.post(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/retry"
+)
+def retry_written_assessment(
+    application_id: int,
+    schedule_id: int,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    application = db.query(Application).filter(
+        Application.id == application_id,
+        Application.candidate_id == candidate.id,
+    ).first()
+
+    if application is None:
+        raise HTTPException(404, "Application not found.")
+
+    schedule = db.query(InterviewSchedule).filter(
+        InterviewSchedule.id == schedule_id,
+        InterviewSchedule.application_id == application_id,
+    ).first()
+
+    if schedule is None:
+        raise HTTPException(404, "Schedule not found.")
+
+    if schedule.status != "accepted":
+        raise HTTPException(409, "Assessment invitation must be accepted.")
+
+    existing = db.query(WrittenAssessment).filter(
+        WrittenAssessment.schedule_id == schedule_id,
+    ).first()
+
+    if existing is not None:
+        return {"status": existing.status}
+
+    if schedule.scheduled_at <= datetime.now(timezone.utc):
+        raise HTTPException(409, "Assessment start time has passed.")
+
+    try:
+        _generate_and_store_assessment(
+            db, application, schedule_id
+        )
+    except Exception as exc:
+        db.rollback()
+
+        logger.warning(
+            "Assessment retry failed: schedule_id=%s error_type=%s",
+            schedule_id,
+            type(exc).__name__,
+        )
+
+        raise HTTPException(
+            503,
+            "Assessment generation failed. Please retry shortly.",
+        ) from None
+
+    return {"status": "generated"}
+
+
+@app.get(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment",
+    response_model=WrittenAssessmentResponse,
+)
+def get_written_assessment(
+    application_id: int,
+    schedule_id: int,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    application = (
+        db.query(Application)
+        .filter(
+            Application.id == application_id,
+            Application.candidate_id == candidate.id,
+        )
+        .first()
+    )
+
+    if application is None:
+        raise HTTPException(404, "Application not found.")
+
+    schedule = (
+        db.query(InterviewSchedule)
+        .filter(
+            InterviewSchedule.id == schedule_id,
+            InterviewSchedule.application_id == application_id,
+        )
+        .first()
+    )
+
+    if schedule is None:
+        raise HTTPException(404, "Assessment schedule not found.")
+
+    if schedule.status != "accepted":
+        raise HTTPException(409, "Assessment must be accepted first.")
+
+    now = datetime.now(timezone.utc)
+    end_time = schedule.scheduled_at + timedelta(
+        minutes=schedule.duration_minutes
+    )
+
+    if now < schedule.scheduled_at:
+        raise HTTPException(403, "Assessment has not started yet.")
+
+    if now >= end_time:
+        raise HTTPException(403, "Assessment window has ended.")
+
+    assessment = (
+        db.query(WrittenAssessment)
+        .filter(WrittenAssessment.schedule_id == schedule_id)
+        .first()
+    )
+
+    if assessment is None:
+        raise HTTPException(404, "Assessment has not been generated.")
+
+    return assessment
