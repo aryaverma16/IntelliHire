@@ -820,3 +820,134 @@ def test_unique_evidence_text():
     ]
 
     assert list(_unique_evidence_text(None)) == []
+
+
+def _assessment_dashboard(monkeypatch, start_offset_minutes):
+    from datetime import datetime, timezone, timedelta
+
+    schedule_path = "/applications/12/interview-schedule"
+    calls = []
+
+    schedule = {
+        "id": 51,
+        "status": "accepted",
+        "scheduled_at": (
+            datetime.now(timezone.utc)
+            + timedelta(minutes=start_offset_minutes)
+        ).isoformat(),
+        "duration_minutes": 30,
+    }
+
+    assessment = {
+        "id": 101,
+        "schedule_id": 51,
+        "total_marks": 3,
+        "questions": [
+            {
+                "id": 1,
+                "position": 1,
+                "question_type": "mcq",
+                "question_text": "Which language is used for Pandas?",
+                "options": ["Python", "HTML", "CSS", "SQL"],
+                "marks": 1,
+            },
+            {
+                "id": 2,
+                "position": 2,
+                "question_type": "short_answer",
+                "question_text": "Explain overfitting.",
+                "options": None,
+                "marks": 2,
+            },
+        ],
+    }
+
+    fallback = _fake_api_for("candidate")
+
+    def request(method, path, *, token=None, **kwargs):
+        calls.append((method, path))
+
+        if path == "/applications":
+            return FakeResponse(200, [{
+                "id": 12,
+                "candidate_id": 42,
+                "job_id": 8,
+                "status": "interview_scheduled",
+                "applied_at": "2026-11-16T00:00:00Z",
+            }])
+
+        if method == "GET" and path == schedule_path:
+            return FakeResponse(200, schedule)
+
+        if method == "GET" and path == f"{schedule_path}/51/assessment":
+            return FakeResponse(200, assessment)
+
+        if method == "POST" and path == f"{schedule_path}/51/assessment/retry":
+            return FakeResponse(200, {"status": "generated"})
+
+        return fallback(method, path, token=token, **kwargs)
+
+    monkeypatch.setattr(api_client, "api_request", request)
+
+    app = AppTest.from_file(APP_PATH)
+    app.session_state["access_token"] = "test-token"
+
+    return app.run(timeout=30), schedule, calls
+def test_assessment_availability_and_retry(monkeypatch):
+    app, schedule, calls = _assessment_dashboard(monkeypatch, 60)
+
+    assert not app.exception
+    assert not any(b.label == "Start Assessment" for b in app.button)
+
+    next(
+        b for b in app.button
+        if b.label == "Check assessment readiness"
+    ).click().run(timeout=30)
+
+    assert not app.exception
+    assert (
+        "POST",
+        "/applications/12/interview-schedule/51/assessment/retry",
+    ) in calls
+    assert any("Your assessment is ready" in s.value for s in app.success)
+
+
+def test_active_assessment_answers(monkeypatch):
+    app, schedule, calls = _assessment_dashboard(monkeypatch, -5)
+
+    next(
+        b for b in app.button
+        if b.label == "Start Assessment"
+    ).click().run(timeout=30)
+
+    assert not app.exception
+    assert any(m.label == "Time remaining" for m in app.metric)
+
+    app.radio(key="answer_51_1").set_value("Python").run(timeout=30)
+    app.text_area(key="answer_51_2").set_value(
+        "Overfitting means learning training data too closely."
+    ).run(timeout=30)
+
+    assert not app.exception
+    assert app.session_state["assessment_draft_51"][1] == "Python"
+    assert app.session_state["assessment_draft_51"][2].startswith("Overfitting")
+
+    app.run(timeout=30)
+    assert app.radio(key="answer_51_1").value == "Python"
+
+    next(
+        b for b in app.button if b.label == "Log out"
+    ).click().run(timeout=30)
+
+    assert "assessment_draft_51" not in app.session_state
+
+
+def test_expired_assessment_is_closed(monkeypatch):
+    app, schedule, calls = _assessment_dashboard(monkeypatch, -60)
+
+    assert not app.exception
+    assert not any(b.label == "Start Assessment" for b in app.button)
+    assert any(
+        "The assessment window has ended" in w.value
+        for w in app.warning
+    )

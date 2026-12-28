@@ -1,7 +1,7 @@
 from pathlib import Path
 from html import escape
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
 import streamlit as st
@@ -1892,6 +1892,30 @@ def _format_assessment_time(scheduled_at: str) -> str:
     scheduled = datetime.fromisoformat(scheduled_at)
     local_time = scheduled.astimezone(ZoneInfo("Asia/Kolkata"))
     return local_time.strftime("%d %b %Y, %I:%M %p IST")
+def _save_assessment_answer(
+    draft_key: str,
+    question_id: int,
+    answer_key: str,
+):
+    st.session_state[draft_key][question_id] = (
+        st.session_state.get(answer_key)
+    )
+@st.fragment(run_every="1s")
+def _render_assessment_timer(deadline: datetime):
+    remaining = max(
+        0,
+        int((deadline - datetime.now(timezone.utc)).total_seconds())
+    )
+
+    minutes, seconds = divmod(remaining, 60)
+
+    st.metric("Time remaining", f"{minutes:02d}:{seconds:02d}")
+
+    if datetime.now(timezone.utc) >= deadline:
+        st.rerun()
+
+    elif remaining <= 300:
+        st.warning("Less than 5 minutes remaining!")
 def candidate_dashboard(user: dict):
     token = st.session_state["access_token"]
     _dashboard_welcome(
@@ -2116,6 +2140,125 @@ def candidate_dashboard(user: dict):
                                     handle_api_failure(
                                         response,
                                         "Could not update your assessment invitation."
+                                    )
+                    elif schedule["status"] == "accepted":
+                        deadline = scheduled_at + timedelta(
+                            minutes=schedule["duration_minutes"]
+                        )
+                        now = datetime.now(timezone.utc)
+
+                        if now < scheduled_at:
+                            st.info("Your assessment will unlock at the scheduled time.")
+                            if st.button(
+                                "Check assessment readiness",
+                                key=f"retry_assessment_{schedule['id']}",
+                            ):
+                                with st.spinner("Checking assessment readiness..."):
+                                    retry_response = api_request(
+                                        "POST",
+                                        f"{schedule_path}/{schedule['id']}/assessment/retry",
+                                        token=token,
+                                        timeout=120,
+                                    )
+
+                                if (
+                                    retry_response is not None
+                                    and retry_response.status_code == 200
+                                ):
+                                    st.success("Your assessment is ready.")
+                                else:
+                                    handle_api_failure(
+                                        retry_response,
+                                        "Assessment preparation failed. Please retry shortly.",
+                                    )
+
+                        elif now >= deadline:
+                            st.warning("The assessment window has ended.")
+
+                        else:
+                            st.success("Your written assessment is now available.")
+
+                            if st.button(
+                                "Start Assessment",
+                                key=f"start_assessment_{schedule['id']}"
+                            ):
+                                st.session_state[
+                                    f"assessment_started_{schedule['id']}"
+                                ] = True
+                            if st.session_state.get(
+                                f"assessment_started_{schedule['id']}"
+                            ):
+                                assessment_response = api_request(
+                                    "GET",
+                                    f"{schedule_path}/{schedule['id']}/assessment",
+                                    token=token,
+                                )
+
+                                if (
+                                    assessment_response is not None
+                                    and assessment_response.status_code == 200
+                                ):
+                                    assessment = assessment_response.json()
+                                    st.subheader("Written Assessment")
+                                    _render_assessment_timer(deadline)
+                                    st.caption(
+                                        f"Total marks: {assessment['total_marks']}"
+                                    )
+                                    total_questions = len(assessment["questions"])
+                                    draft_key = f"assessment_draft_{schedule['id']}"
+
+                                    if draft_key not in st.session_state:
+                                        st.session_state[draft_key] = {}
+
+                                    draft_answers = st.session_state[draft_key]
+                                    answered_count = sum(
+                                        bool(str(draft_answers.get(q["id"]) or "").strip())
+                                        for q in assessment["questions"]
+                                    )
+
+                                    st.progress(
+                                        answered_count / max(total_questions, 1),
+                                        text=f"{answered_count}/{total_questions} questions answered",
+                                    )
+
+                                    for question in assessment["questions"]:
+                                        st.markdown(
+                                            f"**Q{question['position']}. "
+                                            f"{question['question_text']}**"
+                                        )
+                                        st.caption(f"Marks: {question['marks']}")
+
+                                        question_id = question["id"]
+                                        answer_key = f"answer_{schedule['id']}_{question_id}"
+
+                                        if answer_key not in st.session_state:
+                                            st.session_state[answer_key] = draft_answers.get(
+                                                question_id,
+                                                None if question["question_type"] == "mcq" else "",
+                                            )
+
+                                        if question["question_type"] == "mcq":
+                                            st.radio(
+                                                "Select your answer",
+                                                options=question["options"],
+                                                index=None,
+                                                key=answer_key,
+                                                on_change=_save_assessment_answer,
+                                                args=(draft_key, question_id, answer_key),
+                                            )
+                                        else:
+                                            st.text_area(
+                                                "Enter your answer",
+                                                key=answer_key,
+                                                on_change=_save_assessment_answer,
+                                                args=(draft_key, question_id, answer_key),
+                                            )
+
+                                        st.divider()
+                                else:
+                                    handle_api_failure(
+                                        assessment_response,
+                                        "Could not load your assessment.",
                                     )
                 elif schedule_response is not None and schedule_response.status_code == 404:
                     st.info("No written assessment has been scheduled yet.")
