@@ -768,3 +768,46 @@ class GeneratedAssessment(BaseModel):
             raise ValueError("Total assessment marks must be 20.")
 
         return self
+
+class AssessmentAnswerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: int = Field(gt=0, strict=True)
+    answer_text: str = Field(max_length=4000)
+
+
+class AssessmentAnswersRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answers: list[AssessmentAnswerInput] = Field(
+        max_length=15,
+    )
+
+    @model_validator(mode="after")
+    def validate_unique_answers(self):
+        question_ids = [
+            answer.question_id for answer in self.answers
+        ]
+
+        if len(question_ids) != len(set(question_ids)):
+            raise ValueError("Duplicate question answers are not allowed.")
+
+        return self
+
+
+class AssessmentSavedAnswer(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    question_id: int
+    answer_text: str
+
+
+class AssessmentSubmissionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    assessment_id: int
+    status: Literal["in_progress", "submitted", "graded"]
+    started_at: datetime
+    submitted_at: datetime | None = None
+    answers: list[AssessmentSavedAnswer]

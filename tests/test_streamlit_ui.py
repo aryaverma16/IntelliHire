@@ -822,7 +822,9 @@ def test_unique_evidence_text():
     assert list(_unique_evidence_text(None)) == []
 
 
-def _assessment_dashboard(monkeypatch, start_offset_minutes):
+def _assessment_dashboard(
+    monkeypatch, start_offset_minutes, fail_first_save=False
+):
     from datetime import datetime, timezone, timedelta
 
     schedule_path = "/applications/12/interview-schedule"
@@ -862,10 +864,79 @@ def _assessment_dashboard(monkeypatch, start_offset_minutes):
         ],
     }
 
+    submission = None
+
     fallback = _fake_api_for("candidate")
 
     def request(method, path, *, token=None, **kwargs):
+        nonlocal submission, fail_first_save
         calls.append((method, path))
+
+        assessment_path = f"{schedule_path}/51/assessment"
+
+        if method == "GET" and path == f"{assessment_path}/submission":
+            if submission is None:
+                return FakeResponse(404, {"detail": "No attempt"})
+
+            deadline = datetime.fromisoformat(
+                schedule["scheduled_at"]
+            ) + timedelta(minutes=schedule["duration_minutes"])
+
+            if (
+                datetime.now(timezone.utc) >= deadline
+                and submission["status"] == "in_progress"
+            ):
+                submission["status"] = "submitted"
+                submission["submitted_at"] = datetime.now(timezone.utc).isoformat()
+
+            return FakeResponse(200, submission)
+
+        if method == "POST" and path == f"{assessment_path}/start":
+            if submission is None:
+                submission = {
+                    "id": 201,
+                    "assessment_id": 101,
+                    "status": "in_progress",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                    "submitted_at": None,
+                    "answers": [],
+                }
+
+            return FakeResponse(200, submission)
+
+        if method == "PUT" and path == f"{assessment_path}/answers":
+            if fail_first_save:
+                fail_first_save = False
+                return FakeResponse(503, {"detail": "Temporary failure"})
+
+            if submission is None:
+                return FakeResponse(404, {"detail": "No attempt"})
+
+            if submission["status"] != "in_progress":
+                return FakeResponse(409, {"detail": "Already submitted"})
+
+            answers = {
+                item["question_id"]: item
+                for item in submission["answers"]
+            }
+
+            for item in kwargs["json"]["answers"]:
+                answers[item["question_id"]] = dict(item)
+
+            submission["answers"] = list(answers.values())
+
+            return FakeResponse(200, submission)
+
+        if method == "POST" and path == f"{assessment_path}/submit":
+            if submission is None:
+                return FakeResponse(404, {"detail": "No attempt"})
+
+            if submission["status"] == "in_progress":
+                submission["status"] = "submitted"
+                submission["submitted_at"] = datetime.now(timezone.utc).isoformat()
+
+            return FakeResponse(200, submission)
+
 
         if path == "/applications":
             return FakeResponse(200, [{
@@ -950,4 +1021,139 @@ def test_expired_assessment_is_closed(monkeypatch):
     assert any(
         "The assessment window has ended" in w.value
         for w in app.warning
+    )
+
+def test_assessment_manual_submission(monkeypatch):
+    app, schedule, calls = _assessment_dashboard(monkeypatch, -5)
+
+    path = "/applications/12/interview-schedule/51/assessment"
+
+    app.button(key="start_assessment_51").click().run(timeout=30)
+
+    assert not app.exception
+
+    app.radio(key="answer_51_1").set_value("Python").run(timeout=30)
+    app.text_area(key="answer_51_2").set_value(
+        "Overfitting occurs when a model learns training data too closely."
+    ).run(timeout=30)
+
+    assert not app.exception
+    assert app.button(key="submit_assessment_51").disabled
+
+    app.checkbox(key="confirm_submission_51").check().run(timeout=30)
+
+    assert not app.button(key="submit_assessment_51").disabled
+
+    calls.clear()
+
+    app.button(key="submit_assessment_51").click().run(timeout=30)
+
+    assert not app.exception
+    assert ("PUT", f"{path}/answers") in calls
+    assert ("POST", f"{path}/submit") in calls
+
+    assert calls.index(("PUT", f"{path}/answers")) < calls.index(
+        ("POST", f"{path}/submit")
+    )
+
+    assert any(
+        "submitted successfully" in message.value
+        for message in app.success
+    )
+
+    assert not any(
+        radio.key == "answer_51_1"
+        for radio in app.radio
+    )
+
+    assert not any(
+        button.label == "Start Assessment"
+        for button in app.button
+    )
+
+    app.run(timeout=30)
+    assert not app.exception
+
+    assert any(
+        "submitted successfully" in message.value
+        for message in app.success
+    )
+
+
+def test_assessment_automatic_submission(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    app, schedule, calls = _assessment_dashboard(monkeypatch, -5)
+
+    app.button(key="start_assessment_51").click().run(timeout=30)
+
+    app.radio(key="answer_51_1").set_value("Python").run(timeout=30)
+
+    assert not app.exception
+
+    calls.clear()
+
+    schedule["scheduled_at"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=31)
+    ).isoformat()
+
+    app.run(timeout=30)
+
+    assert not app.exception
+
+    assert any(
+        "submitted successfully" in message.value
+        for message in app.success
+    )
+
+    assert not any(
+        radio.key == "answer_51_1"
+        for radio in app.radio
+    )
+
+    assert not any(
+        button.label == "Start Assessment"
+        for button in app.button
+    )
+
+    assert not any(method == "PUT" for method, path in calls)
+
+
+def test_assessment_autosave_recovery(monkeypatch):
+    app, schedule, calls = _assessment_dashboard(
+        monkeypatch, -5, fail_first_save=True
+    )
+
+    app.button(key="start_assessment_51").click().run(timeout=30)
+
+    app.radio(key="answer_51_1").set_value("Python").run(timeout=30)
+
+    assert not app.exception
+    assert app.session_state[
+        "assessment_draft_51_pending_answers"
+    ] == [1]
+
+    app.text_area(key="answer_51_2").set_value(
+        "Overfitting reduces generalization."
+    ).run(timeout=30)
+
+    assert not app.exception
+    assert app.session_state[
+        "assessment_draft_51_pending_answers"
+    ] == [1]
+
+    assert any(
+        "could not be saved" in w.value
+        for w in app.warning
+    )
+
+    app.checkbox(key="confirm_submission_51").check().run(timeout=30)
+    app.button(key="submit_assessment_51").click().run(timeout=30)
+
+    assert not app.exception
+    assert "assessment_draft_51_pending_answers" not in app.session_state
+
+    assert any(
+        "submitted successfully" in s.value
+        for s in app.success
     )

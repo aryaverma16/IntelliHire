@@ -1896,10 +1896,46 @@ def _save_assessment_answer(
     draft_key: str,
     question_id: int,
     answer_key: str,
+    assessment_path: str,
+    token: str,
 ):
-    st.session_state[draft_key][question_id] = (
-        st.session_state.get(answer_key)
+    answer_text = st.session_state.get(answer_key) or ""
+
+    st.session_state[draft_key][question_id] = answer_text
+
+    response = api_request(
+        "PUT",
+        f"{assessment_path}/answers",
+        token=token,
+        json={
+            "answers": [{
+                "question_id": question_id,
+                "answer_text": answer_text,
+            }]
+        },
     )
+
+    error_key = f"{draft_key}_save_error"
+    pending_key = f"{draft_key}_pending_answers"
+
+    pending = set(st.session_state.get(pending_key, []))
+
+    if response is not None and response.status_code == 200:
+        pending.discard(question_id)
+    else:
+        pending.add(question_id)
+
+    st.session_state[pending_key] = sorted(pending)
+
+    if pending:
+        st.session_state[error_key] = (
+            f"{len(pending)} answer(s) could not be saved. "
+            "Please retry before submitting."
+        )
+    else:
+        st.session_state.pop(error_key, None)
+
+
 @st.fragment(run_every="1s")
 def _render_assessment_timer(deadline: datetime):
     remaining = max(
@@ -2173,18 +2209,119 @@ def candidate_dashboard(user: dict):
                                     )
 
                         elif now >= deadline:
-                            st.warning("The assessment window has ended.")
+                            assessment_path = (
+                                f"{schedule_path}/{schedule['id']}/assessment"
+                            )
+
+                            response = api_request(
+                                "GET",
+                                f"{assessment_path}/submission",
+                                token=token,
+                            )
+
+                            if response is not None and response.status_code == 200:
+                                submission = response.json()
+
+                                if submission["status"] in {"submitted", "graded"}:
+                                    st.success(
+                                        "Your assessment has been submitted successfully."
+                                    )
+                                    st.session_state.pop(
+                                        f"assessment_started_{schedule['id']}", None
+                                    )
+                                else:
+                                    st.warning("Your submission is not yet finalized.")
+
+                            elif response is not None and response.status_code == 404:
+                                st.warning("The assessment window has ended.")
+                                st.caption("No examination attempt was recorded.")
+
+                            else:
+                                handle_api_failure(
+                                    response,
+                                    "Could not verify your submission. Please refresh.",
+                                )
+
 
                         else:
+                            assessment_path = (
+                                f"{schedule_path}/{schedule['id']}/assessment"
+                            )
+
+                            submission_response = api_request(
+                                "GET",
+                                f"{assessment_path}/submission",
+                                token=token,
+                            )
+
+                            if (
+                                submission_response is not None
+                                and submission_response.status_code == 200
+                            ):
+                                saved_submission = submission_response.json()
+
+                                if saved_submission["status"] in {"submitted", "graded"}:
+                                    st.success("Your assessment has been submitted successfully.")
+                                    st.session_state.pop(
+                                        f"assessment_started_{schedule['id']}", None
+                                    )
+                                    continue
+
+                                started_key = f"assessment_started_{schedule['id']}"
+                                draft_key = f"assessment_draft_{schedule['id']}"
+
+                                if draft_key not in st.session_state:
+                                    st.session_state[draft_key] = {
+                                        answer["question_id"]: answer["answer_text"]
+                                        for answer in saved_submission["answers"]
+                                    }
+
+                                st.session_state[started_key] = True
+
+                            elif (
+                                submission_response is None
+                                or submission_response.status_code != 404
+                            ):
+                                handle_api_failure(
+                                    submission_response,
+                                    "Could not retrieve your assessment attempt.",
+                                )
+                                continue
+
                             st.success("Your written assessment is now available.")
 
                             if st.button(
                                 "Start Assessment",
-                                key=f"start_assessment_{schedule['id']}"
+                                key=f"start_assessment_{schedule['id']}",
                             ):
-                                st.session_state[
-                                    f"assessment_started_{schedule['id']}"
-                                ] = True
+                                start_response = api_request(
+                                    "POST",
+                                    f"{schedule_path}/{schedule['id']}/assessment/start",
+                                    token=token,
+                                )
+
+                                if start_response is not None and start_response.status_code == 200:
+                                    submission = start_response.json()
+
+                                    if submission["status"] == "in_progress":
+                                        st.session_state[
+                                            f"assessment_started_{schedule['id']}"
+                                        ] = True
+
+                                        st.session_state[
+                                            f"assessment_draft_{schedule['id']}"
+                                        ] = {
+                                            answer["question_id"]: answer["answer_text"]
+                                            for answer in submission["answers"]
+                                        }
+                                    else:
+                                        st.success("Your assessment has already been submitted.")
+                                else:
+                                    handle_api_failure(
+                                        start_response,
+                                        "Could not start your assessment.",
+                                    )
+
                             if st.session_state.get(
                                 f"assessment_started_{schedule['id']}"
                             ):
@@ -2244,17 +2381,99 @@ def candidate_dashboard(user: dict):
                                                 index=None,
                                                 key=answer_key,
                                                 on_change=_save_assessment_answer,
-                                                args=(draft_key, question_id, answer_key),
+                                                args=(
+                                                    draft_key,
+                                                    question_id,
+                                                    answer_key,
+                                                    f"{schedule_path}/{schedule['id']}/assessment",
+                                                    token,
+                                                ),
                                             )
                                         else:
                                             st.text_area(
                                                 "Enter your answer",
                                                 key=answer_key,
+                                                max_chars=4000,
                                                 on_change=_save_assessment_answer,
-                                                args=(draft_key, question_id, answer_key),
+                                                args=(
+                                                    draft_key,
+                                                    question_id,
+                                                    answer_key,
+                                                    f"{schedule_path}/{schedule['id']}/assessment",
+                                                    token,
+                                                ),
                                             )
 
                                         st.divider()
+
+                                    error_key = f"{draft_key}_save_error"
+
+                                    if st.session_state.get(error_key):
+                                        st.warning(st.session_state[error_key])
+
+                                    st.caption(
+                                        "Submitting will permanently lock your answers."
+                                    )
+
+                                    confirmed = st.checkbox(
+                                        "I confirm that I want to submit my assessment.",
+                                        key=f"confirm_submission_{schedule['id']}",
+                                    )
+
+                                    if st.button(
+                                        "Submit Assessment",
+                                        key=f"submit_assessment_{schedule['id']}",
+                                        type="primary",
+                                        disabled=not confirmed,
+                                    ):
+                                        payload = {
+                                            "answers": [
+                                                {
+                                                    "question_id": question["id"],
+                                                    "answer_text": (
+                                                        st.session_state.get(
+                                                            f"answer_{schedule['id']}_{question['id']}"
+                                                        ) or ""
+                                                    ),
+                                                }
+                                                for question in assessment["questions"]
+                                            ]
+                                        }
+
+                                        with st.spinner("Saving and submitting your assessment..."):
+                                            save_response = api_request(
+                                                "PUT",
+                                                f"{assessment_path}/answers",
+                                                token=token,
+                                                json=payload,
+                                            )
+
+                                            if save_response is not None and save_response.status_code == 200:
+                                                st.session_state.pop(error_key, None)
+                                                st.session_state.pop(f"{draft_key}_pending_answers", None)
+
+                                                submit_response = api_request(
+                                                    "POST",
+                                                    f"{assessment_path}/submit",
+                                                    token=token,
+                                                )
+
+                                                if submit_response is not None and submit_response.status_code == 200:
+                                                    st.session_state.pop(
+                                                        f"assessment_started_{schedule['id']}", None
+                                                    )
+                                                    st.rerun()
+                                                else:
+                                                    handle_api_failure(
+                                                        submit_response,
+                                                        "Could not submit your assessment. Please retry.",
+                                                    )
+                                            else:
+                                                handle_api_failure(
+                                                    save_response,
+                                                    "Could not save your answers. Please retry.",
+                                                )
+
                                 else:
                                     handle_api_failure(
                                         assessment_response,

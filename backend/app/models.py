@@ -605,3 +605,79 @@ class AssessmentQuestion(Base):
         "WrittenAssessment",
         back_populates="questions",
     )
+class AssessmentSubmission(Base):
+    __tablename__ = "assessment_submissions"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    assessment_id = Column(
+        Integer,
+        ForeignKey("written_assessments.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+
+    status = Column(
+        String,
+        default="in_progress",
+        nullable=False,
+    )
+
+    started_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    submitted_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    total_score = Column(Integer, nullable=True)
+
+    assessment = relationship("WrittenAssessment")
+
+    answers = relationship(
+        "AssessmentAnswer",
+        back_populates="submission",
+        cascade="all, delete-orphan",
+    )
+
+
+class AssessmentAnswer(Base):
+    __tablename__ = "assessment_answers"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "submission_id",
+            "question_id",
+            name="uq_submission_question_answer",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    submission_id = Column(
+        Integer,
+        ForeignKey("assessment_submissions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    question_id = Column(
+        Integer,
+        ForeignKey("assessment_questions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    answer_text = Column(Text, nullable=False)
+    awarded_marks = Column(Integer, nullable=True)
+    feedback = Column(Text, nullable=True)
+
+    submission = relationship(
+        "AssessmentSubmission",
+        back_populates="answers",
+    )
+
+    question = relationship("AssessmentQuestion")

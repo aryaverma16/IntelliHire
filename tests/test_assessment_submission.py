@@ -1,0 +1,870 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend.app.models import (
+    Application,
+    Job,
+    AssessmentSubmission,
+)
+from backend.app.schemas import GeneratedAssessment
+from backend.app.interview_scheduling import (
+    create_interview_schedule,
+)
+from backend.app.written_assessment import (
+    store_written_assessment,
+)
+from conftest import register_user, login_user
+
+
+@pytest.fixture
+def exam_context(client, db_session):
+    recruiter = register_user(client, role="recruiter")
+    candidate = register_user(client)
+    outsider = register_user(client)
+
+    job = Job(
+        recruiter_id=recruiter["id"],
+        title="AI Engineer",
+        description="Python and machine learning",
+    )
+    db_session.add(job)
+    db_session.flush()
+
+    application = Application(
+        job_id=job.id,
+        candidate_id=candidate["id"],
+        status="interview_scheduled",
+    )
+    db_session.add(application)
+    db_session.flush()
+
+    schedule = create_interview_schedule(
+        db_session,
+        application.id,
+        datetime.now(timezone.utc) + timedelta(days=1),
+    )
+
+    schedule.status = "accepted"
+    schedule.scheduled_at = (
+        datetime.now(timezone.utc) - timedelta(minutes=1)
+    )
+    db_session.flush()
+
+    questions = [
+        {
+            "question_type": "mcq",
+            "question_text": f"Mock MCQ {i + 1}?",
+            "options": ["A", "B", "C", "D"],
+            "correct_answer": "A",
+            "marks": 1,
+        }
+        for i in range(10)
+    ]
+
+    questions.extend([
+        {
+            "question_type": "short_answer",
+            "question_text": f"Mock short answer {i + 1}?",
+            "correct_answer": "Expected answer",
+            "grading_criteria": "Award marks for accuracy.",
+            "marks": 2,
+        }
+        for i in range(5)
+    ])
+
+    assessment = store_written_assessment(
+        db_session,
+        schedule.id,
+        GeneratedAssessment.model_validate(
+            {"questions": questions}
+        ),
+    )
+
+    context = {
+        "path": (
+            f"/applications/{application.id}"
+            f"/interview-schedule/{schedule.id}/assessment"
+        ),
+        "assessment_id": assessment.id,
+        "question_id": assessment.questions[0].id,
+        "short_id": assessment.questions[10].id,
+        "schedule": schedule,
+    }
+
+    db_session.commit()
+
+    for name, user in [
+        ("headers", candidate),
+        ("outsider", outsider),
+        ("recruiter", recruiter),
+    ]:
+        token = login_user(client, user["email"])
+        context[name] = {
+            "Authorization": f"Bearer {token}"
+        }
+
+    return context
+
+
+def test_submission_lifecycle(
+    client, db_session, exam_context
+):
+    ctx = exam_context
+    path = ctx["path"]
+    headers = ctx["headers"]
+
+    # Start assessment
+    response = client.post(
+        path + "/start", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    submission_id = response.json()["id"]
+    assert response.json()["status"] == "in_progress"
+
+    # Repeated start must not create another attempt
+    repeated = client.post(
+        path + "/start", headers=headers
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["id"] == submission_id
+
+    # Save MCQ and short answer
+    response = client.put(
+        path + "/answers",
+        headers=headers,
+        json={
+            "answers": [
+                {
+                    "question_id": ctx["question_id"],
+                    "answer_text": "A",
+                },
+                {
+                    "question_id": ctx["short_id"],
+                    "answer_text": "My explanation",
+                },
+            ]
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert len(response.json()["answers"]) == 2
+
+    # Update only one answer
+    response = client.put(
+        path + "/answers",
+        headers=headers,
+        json={
+            "answers": [{
+                "question_id": ctx["question_id"],
+                "answer_text": "B",
+            }]
+        },
+    )
+    assert response.status_code == 200
+
+    # Retrieve permanently saved answers
+    response = client.get(
+        path + "/submission", headers=headers
+    )
+    assert response.status_code == 200
+
+    answers = {
+        item["question_id"]: item["answer_text"]
+        for item in response.json()["answers"]
+    }
+
+    assert answers[ctx["question_id"]] == "B"
+    assert answers[ctx["short_id"]] == "My explanation"
+
+    # Submit assessment
+    response = client.post(
+        path + "/submit", headers=headers
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "submitted"
+    assert response.json()["submitted_at"] is not None
+
+    # Repeated submission remains idempotent
+    repeated = client.post(
+        path + "/submit", headers=headers
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["id"] == submission_id
+    assert (
+        repeated.json()["submitted_at"]
+        == response.json()["submitted_at"]
+    )
+
+    # Reject modifications after submission
+    response = client.put(
+        path + "/answers",
+        headers=headers,
+        json={
+            "answers": [{
+                "question_id": ctx["question_id"],
+                "answer_text": "C",
+            }]
+        },
+    )
+    assert response.status_code == 409
+
+    db_session.expire_all()
+
+    assert db_session.query(AssessmentSubmission).filter(
+        AssessmentSubmission.assessment_id
+        == ctx["assessment_id"]
+    ).count() == 1
+
+
+def test_submission_security(
+    client, exam_context
+):
+    ctx = exam_context
+    path = ctx["path"]
+    headers = ctx["headers"]
+
+    assert client.post(
+        path + "/start"
+    ).status_code == 401
+
+    for method, suffix in [
+        ("POST", "/start"),
+        ("GET", "/submission"),
+        ("PUT", "/answers"),
+        ("POST", "/submit"),
+    ]:
+        kwargs = {}
+
+        if method == "PUT":
+            kwargs["json"] = {"answers": []}
+
+        assert client.request(
+            method,
+            path + suffix,
+            headers=ctx["outsider"],
+            **kwargs,
+        ).status_code == 404
+
+        assert client.request(
+            method,
+            path + suffix,
+            headers=ctx["recruiter"],
+            **kwargs,
+        ).status_code == 403
+
+    assert client.post(
+        path + "/start", headers=headers
+    ).status_code == 200
+
+    invalid_payloads = [
+        # Invalid question
+        {
+            "answers": [{
+                "question_id": 999999999,
+                "answer_text": "A",
+            }]
+        },
+
+        # Invalid MCQ option
+        {
+            "answers": [{
+                "question_id": ctx["question_id"],
+                "answer_text": "Invalid option",
+            }]
+        },
+
+        # Duplicate question
+        {
+            "answers": [
+                {
+                    "question_id": ctx["question_id"],
+                    "answer_text": "A",
+                },
+                {
+                    "question_id": ctx["question_id"],
+                    "answer_text": "B",
+                },
+            ]
+        },
+
+        # Attempt to manipulate marks
+        {
+            "answers": [{
+                "question_id": ctx["question_id"],
+                "answer_text": "A",
+                "awarded_marks": 100,
+            }]
+        },
+
+        # Valid answer followed by invalid answer
+        {
+            "answers": [
+                {
+                    "question_id": ctx["question_id"],
+                    "answer_text": "A",
+                },
+                {
+                    "question_id": ctx["short_id"],
+                    "answer_text": "x" * 4001,
+                },
+            ]
+        },
+
+        # Test transaction rollback
+        {
+            "answers": [
+                {
+                    "question_id": ctx["question_id"],
+                    "answer_text": "A",
+                },
+                {
+                    "question_id": 999999999,
+                    "answer_text": "B",
+                },
+            ]
+        },
+    ]
+
+    for payload in invalid_payloads:
+        response = client.put(
+            path + "/answers",
+            headers=headers,
+            json=payload,
+        )
+
+        assert response.status_code == 422, response.text
+
+        saved = client.get(
+            path + "/submission",
+            headers=headers,
+        )
+
+        assert saved.status_code == 200
+        assert saved.json()["answers"] == []
+
+def test_assessment_deadline(
+    client, db_session, exam_context
+):
+    ctx = exam_context
+    path = ctx["path"]
+    headers = ctx["headers"]
+    schedule = ctx["schedule"]
+
+    # Move examination into the future
+    schedule.scheduled_at = (
+        datetime.now(timezone.utc)
+        + timedelta(minutes=10)
+    )
+    db_session.commit()
+
+    # Reject early examination attempts
+    assert client.post(
+        path + "/start",
+        headers=headers,
+    ).status_code == 403
+
+    # Open examination window
+    schedule.scheduled_at = (
+        datetime.now(timezone.utc)
+        - timedelta(minutes=1)
+    )
+    db_session.commit()
+
+    assert client.post(
+        path + "/start",
+        headers=headers,
+    ).status_code == 200
+
+    payload = {
+        "answers": [{
+            "question_id": ctx["question_id"],
+            "answer_text": "A",
+        }]
+    }
+
+    assert client.put(
+        path + "/answers",
+        headers=headers,
+        json=payload,
+    ).status_code == 200
+
+    # Expire examination window
+    schedule.scheduled_at = (
+        datetime.now(timezone.utc)
+        - timedelta(
+            minutes=schedule.duration_minutes + 1
+        )
+    )
+    db_session.commit()
+
+    # Reject late answer modifications
+    payload["answers"][0]["answer_text"] = "B"
+
+    assert client.put(
+        path + "/answers",
+        headers=headers,
+        json=payload,
+    ).status_code == 403
+
+    # Finalize expired attempt
+    response = client.get(
+        path + "/submission",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["status"] == "submitted"
+    assert data["submitted_at"] is not None
+    assert data["answers"][0]["answer_text"] == "A"
+
+    # Prevent restarting an expired examination
+    assert client.post(
+        path + "/start",
+        headers=headers,
+    ).status_code == 403
+
+
+
+
+def test_grading_api(client, db_session, exam_context, monkeypatch):
+    from backend.app import assessment_grading
+
+    ctx = exam_context
+    path = ctx["path"]
+    headers = ctx["headers"]
+    recruiter = ctx["recruiter"]
+
+    calls = []
+
+    def fake_evaluate(question, answer_text, **kwargs):
+        calls.append(question.id)
+        return assessment_grading.ShortAnswerGrade(
+            awarded_marks=2,
+            feedback="Correct explanation.",
+        )
+
+    monkeypatch.setattr(
+        assessment_grading,
+        "evaluate_short_answer",
+        fake_evaluate,
+    )
+
+    assert client.post(
+        path + "/grade"
+    ).status_code == 401
+
+    assert client.post(
+        path + "/grade", headers=headers
+    ).status_code == 403
+
+    assert client.post(
+        path + "/grade", headers=recruiter
+    ).status_code == 404
+
+    assert client.post(
+        path + "/start", headers=headers
+    ).status_code == 200
+
+    assert client.post(
+        path + "/grade", headers=recruiter
+    ).status_code == 409
+
+    assert client.put(
+        path + "/answers",
+        headers=headers,
+        json={"answers": [
+            {
+                "question_id": ctx["question_id"],
+                "answer_text": "A",
+            },
+            {
+                "question_id": ctx["short_id"],
+                "answer_text": "Correct explanation",
+            },
+        ]},
+    ).status_code == 200
+
+    assert client.post(
+        path + "/submit", headers=headers
+    ).status_code == 200
+
+    response = client.post(
+        path + "/grade", headers=recruiter
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+
+    assert result["status"] == "graded"
+    assert result["total_score"] == 3
+    assert result["total_marks"] == 20
+
+    db_session.expire_all()
+
+    submission = db_session.get(
+        AssessmentSubmission,
+        result["submission_id"],
+    )
+
+    assert submission.status == "graded"
+    assert submission.total_score == 3
+    assert len(submission.answers) == 15
+
+    answers = {
+        a.question_id: a for a in submission.answers
+    }
+
+    assert answers[ctx["question_id"]].awarded_marks == 1
+    assert answers[ctx["short_id"]].awarded_marks == 2
+
+    repeated = client.post(
+        path + "/grade", headers=recruiter
+    )
+
+    assert repeated.status_code == 200
+    assert repeated.json() == result
+    assert len(calls) == 1
+
+
+def test_grading_failure_recovery(
+    client, db_session, exam_context, monkeypatch
+):
+    from backend.app import assessment_grading
+
+    ctx = exam_context
+    path = ctx["path"]
+    headers = ctx["headers"]
+    recruiter = ctx["recruiter"]
+
+    assert client.post(
+        path + "/start", headers=headers
+    ).status_code == 200
+
+    assert client.put(
+        path + "/answers",
+        headers=headers,
+        json={"answers": [
+            {
+                "question_id": ctx["question_id"],
+                "answer_text": "A",
+            },
+            {
+                "question_id": ctx["short_id"],
+                "answer_text": "Correct explanation",
+            },
+        ]},
+    ).status_code == 200
+
+    response = client.post(
+        path + "/submit", headers=headers
+    )
+    assert response.status_code == 200
+    submission_id = response.json()["id"]
+
+    def failing_evaluator(*args, **kwargs):
+        raise assessment_grading.AssessmentGradingError(
+            "Provider unavailable"
+        )
+
+    monkeypatch.setattr(
+        assessment_grading,
+        "evaluate_short_answer",
+        failing_evaluator,
+    )
+
+    response = client.post(
+        path + "/grade", headers=recruiter
+    )
+    assert response.status_code == 503
+
+    db_session.expire_all()
+
+    submission = db_session.get(
+        AssessmentSubmission, submission_id
+    )
+
+    assert submission.status == "submitted"
+    assert submission.total_score is None
+
+    answers = {
+        a.question_id: a for a in submission.answers
+    }
+
+    assert answers[ctx["question_id"]].awarded_marks == 1
+    assert answers[ctx["short_id"]].awarded_marks is None
+
+    def recovered_evaluator(*args, **kwargs):
+        return assessment_grading.ShortAnswerGrade(
+            awarded_marks=2,
+            feedback="Correct explanation.",
+        )
+
+    monkeypatch.setattr(
+        assessment_grading,
+        "evaluate_short_answer",
+        recovered_evaluator,
+    )
+
+    response = client.post(
+        path + "/grade", headers=recruiter
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "graded"
+    assert response.json()["total_score"] == 3
+
+
+def test_foreign_recruiter_cannot_grade(
+    client, exam_context, monkeypatch
+):
+    from backend.app import assessment_grading
+
+    ctx = exam_context
+    path = ctx["path"]
+
+    foreign = register_user(client, role="recruiter")
+    token = login_user(client, foreign["email"])
+
+    foreign_headers = {
+        "Authorization": f"Bearer {token}"
+    }
+
+    assert client.post(
+        path + "/start", headers=ctx["headers"]
+    ).status_code == 200
+
+    assert client.post(
+        path + "/submit", headers=ctx["headers"]
+    ).status_code == 200
+
+    def forbidden_evaluation(*args, **kwargs):
+        pytest.fail("Unauthorized grading was triggered.")
+
+    monkeypatch.setattr(
+        assessment_grading,
+        "evaluate_short_answer",
+        forbidden_evaluation,
+    )
+
+    response = client.post(
+        path + "/grade", headers=foreign_headers
+    )
+
+    assert response.status_code == 404
+
+    response = client.get(
+        path + "/submission", headers=ctx["headers"]
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "submitted"
+
+
+def test_concurrent_grading(test_engine, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+    from sqlalchemy.orm import Session
+    from backend.app.models import User, InterviewSchedule
+    from backend.app import assessment_grading
+    from backend.app.assessment_submission import (
+        get_assessment_context,
+        get_or_create_submission,
+        finalize_assessment,
+    )
+
+    suffix = uuid4().hex
+    user_ids = []
+    application_id = None
+    job_id = None
+    calls = []
+    barrier = Barrier(2)
+
+    def fake_evaluate(*args, **kwargs):
+        calls.append(1)
+        return assessment_grading.ShortAnswerGrade(
+            awarded_marks=2,
+            feedback="Correct explanation.",
+        )
+
+    monkeypatch.setattr(
+        assessment_grading,
+        "evaluate_short_answer",
+        fake_evaluate,
+    )
+
+    try:
+        with Session(test_engine) as db:
+            recruiter = User(
+                name="Test Recruiter",
+                email=f"recruiter-{suffix}@example.test",
+                role="recruiter",
+            )
+            candidate = User(
+                name="Test Candidate",
+                email=f"candidate-{suffix}@example.test",
+                role="candidate",
+            )
+            db.add_all([recruiter, candidate])
+            db.flush()
+
+            user_ids = [recruiter.id, candidate.id]
+            candidate_id = candidate.id
+
+            job = Job(
+                recruiter_id=recruiter.id,
+                title="AI Engineer",
+                description="Python and AI",
+            )
+            db.add(job)
+            db.flush()
+            job_id = job.id
+
+            application = Application(
+                job_id=job.id,
+                candidate_id=candidate.id,
+                status="interview_scheduled",
+            )
+            db.add(application)
+            db.flush()
+            application_id = application.id
+
+            schedule = create_interview_schedule(
+                db,
+                application_id,
+                datetime.now(timezone.utc)
+                + timedelta(days=1),
+            )
+
+            schedule.status = "accepted"
+            schedule.scheduled_at = (
+                datetime.now(timezone.utc)
+                - timedelta(minutes=1)
+            )
+            db.flush()
+            schedule_id = schedule.id
+
+            questions = [
+                {
+                    "question_type": "mcq",
+                    "question_text": f"Mock MCQ question {i}?",
+                    "options": ["A", "B", "C", "D"],
+                    "correct_answer": "A",
+                    "marks": 1,
+                }
+                for i in range(10)
+            ]
+
+            questions.extend([
+                {
+                    "question_type": "short_answer",
+                    "question_text": f"Short question {i}?",
+                    "correct_answer": "Expected answer",
+                    "grading_criteria": "Accuracy",
+                    "marks": 2,
+                }
+                for i in range(5)
+            ])
+
+            assessment = store_written_assessment(
+                db,
+                schedule_id,
+                GeneratedAssessment.model_validate(
+                    {"questions": questions}
+                ),
+            )
+
+            submission = get_or_create_submission(
+                db, assessment
+            )
+
+            from backend.app.models import AssessmentAnswer
+
+            submission.answers.append(
+                AssessmentAnswer(
+                    question_id=assessment.questions[10].id,
+                    answer_text="Correct explanation",
+                )
+            )
+
+            finalize_assessment(db, schedule, submission)
+            submission_id = submission.id
+            db.commit()
+
+        def grade():
+            with Session(test_engine) as db:
+                barrier.wait(timeout=10)
+
+                schedule, assessment = get_assessment_context(
+                    db,
+                    application_id,
+                    schedule_id,
+                    candidate_id,
+                )
+
+                submission = db.query(
+                    AssessmentSubmission
+                ).filter(
+                    AssessmentSubmission.id == submission_id
+                ).populate_existing().one()
+
+                assessment_grading.grade_complete_assessment(
+                    submission
+                )
+
+                result = (
+                    submission.status,
+                    submission.total_score,
+                )
+                db.commit()
+                return result
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(grade)
+                for _ in range(2)
+            ]
+            results = [
+                future.result(timeout=20)
+                for future in futures
+            ]
+
+        assert results == [
+            ("graded", 2),
+            ("graded", 2),
+        ]
+        assert len(calls) == 1
+
+        with Session(test_engine) as db:
+            submission = db.get(
+                AssessmentSubmission, submission_id
+            )
+            assert submission.status == "graded"
+            assert submission.total_score == 2
+            assert len(submission.answers) == 15
+
+    finally:
+        with Session(test_engine) as db:
+            if application_id is not None:
+                db.query(InterviewSchedule).filter(
+                    InterviewSchedule.application_id
+                    == application_id
+                ).delete(synchronize_session=False)
+
+                db.query(Application).filter(
+                    Application.id == application_id
+                ).delete(synchronize_session=False)
+
+            if job_id is not None:
+                db.query(Job).filter(
+                    Job.id == job_id
+                ).delete()
+
+            db.query(User).filter(
+                User.id.in_(user_ids)
+            ).delete(synchronize_session=False)
+
+            db.commit()

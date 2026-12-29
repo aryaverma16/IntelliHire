@@ -45,7 +45,7 @@ from .document_extraction import DocumentParsingError, extract_resume_document
 from .jd_intelligence import analyze_job_description
 from .analysis_versions import JD_ANALYZER_VERSION, RESUME_ANALYZER_VERSION, SKILL_CATALOG_VERSION, VIDEO_EVIDENCE_SCORING_VERSION, UNIFIED_SCORING_VERSION, jd_analysis_source_fingerprint, jd_source_versions, resume_analysis_source_fingerprint, resume_source_versions, scoring_version_metadata, source_analyses_are_current
 from .models import AccountSetupToken, Application, CandidateScore, Job, MatchingResult, Resume, RevokedToken, User, VideoIntroduction, VideoTranscriptAnalysis, VideoEvidenceScore, UnifiedCandidateEvaluation
-from .models import InterviewSchedule, WrittenAssessment
+from .models import InterviewSchedule, WrittenAssessment, AssessmentSubmission
 from .resume_analyzer import analyze_resume_intelligence
 from .schemas import (
     ApplicationCreate,
@@ -77,6 +77,8 @@ from .schemas import (
     InterviewScheduleResponse,
     InterviewScheduleUpdate,
     WrittenAssessmentResponse,
+    AssessmentAnswersRequest,
+    AssessmentSubmissionResponse,
 )
 from .semantic_matching import analyze_resume_against_jd
 from .matching_service import analyze_match, matching_artifact_versions, matching_result_is_stale, source_fingerprint
@@ -120,6 +122,19 @@ from .recruiter_assistant import (
     restore_scoped_candidate_names,
     ranking_ordinal,
     safe_candidate_display_name,
+)
+from .assessment_grading import (
+    AssessmentGradingError,
+    grade_complete_assessment,
+)
+
+from .assessment_submission import (
+    get_assessment_context,
+    validate_assessment_window,
+    get_or_create_submission,
+    save_assessment_answers,
+    finalize_assessment,
+    finalize_expired_assessment,
 )
 from .written_assessment import (
     AssessmentGenerationError,
@@ -2870,3 +2885,229 @@ def get_written_assessment(
         raise HTTPException(404, "Assessment has not been generated.")
 
     return assessment
+
+
+@app.post(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/start",
+    response_model=AssessmentSubmissionResponse,
+)
+def start_assessment(
+    application_id: int,
+    schedule_id: int,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    try:
+        schedule, assessment = get_assessment_context(
+            db, application_id, schedule_id, candidate.id
+        )
+
+        validate_assessment_window(schedule)
+
+        submission = get_or_create_submission(
+            db, assessment
+        )
+
+        db.commit()
+        db.refresh(submission)
+
+        return submission
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.get(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/submission",
+    response_model=AssessmentSubmissionResponse,
+)
+def get_assessment_submission(
+    application_id: int,
+    schedule_id: int,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    try:
+        schedule, assessment = get_assessment_context(
+            db, application_id, schedule_id, candidate.id
+        )
+
+        submission = db.query(AssessmentSubmission).filter(
+            AssessmentSubmission.assessment_id == assessment.id,
+        ).first()
+
+        if submission is None:
+            raise HTTPException(
+                404, "Assessment attempt has not started."
+            )
+
+        finalize_expired_assessment(
+            db, schedule, submission
+        )
+
+        db.commit()
+        db.refresh(submission)
+
+        return submission
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.put(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/answers",
+    response_model=AssessmentSubmissionResponse,
+)
+def update_assessment_answers(
+    application_id: int,
+    schedule_id: int,
+    payload: AssessmentAnswersRequest,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    try:
+        schedule, assessment = get_assessment_context(
+            db, application_id, schedule_id, candidate.id
+        )
+
+        submission = db.query(AssessmentSubmission).filter(
+            AssessmentSubmission.assessment_id == assessment.id,
+        ).first()
+
+        if submission is None:
+            raise HTTPException(
+                404, "Assessment attempt has not started."
+            )
+
+        save_assessment_answers(
+            db,
+            schedule,
+            assessment,
+            submission,
+            payload,
+        )
+
+        db.commit()
+        db.refresh(submission)
+
+        return submission
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.post(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/submit",
+    response_model=AssessmentSubmissionResponse,
+)
+def submit_assessment(
+    application_id: int,
+    schedule_id: int,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    try:
+        schedule, assessment = get_assessment_context(
+            db, application_id, schedule_id, candidate.id
+        )
+
+        submission = db.query(AssessmentSubmission).filter(
+            AssessmentSubmission.assessment_id == assessment.id,
+        ).first()
+
+        if submission is None:
+            raise HTTPException(
+                404, "Assessment attempt has not started."
+            )
+
+        finalize_assessment(
+            db, schedule, submission
+        )
+
+        db.commit()
+        db.refresh(submission)
+
+        return submission
+
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.post(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/grade"
+)
+def grade_assessment(
+    application_id: int,
+    schedule_id: int,
+    recruiter: User = Depends(require_roles("recruiter")),
+    db: Session = Depends(get_db),
+):
+    try:
+        application = db.query(Application).join(
+            Job, Job.id == Application.job_id
+        ).filter(
+            Application.id == application_id,
+            Job.recruiter_id == recruiter.id,
+        ).first()
+
+        if application is None:
+            raise HTTPException(404, "Application not found.")
+
+        schedule, assessment = get_assessment_context(
+            db, application_id, schedule_id,
+            application.candidate_id,
+        )
+
+        submission = db.query(AssessmentSubmission).filter(
+            AssessmentSubmission.assessment_id == assessment.id,
+        ).first()
+
+        if submission is None:
+            raise HTTPException(404, "Assessment attempt not found.")
+
+        finalize_expired_assessment(db, schedule, submission)
+
+        if submission.status not in {"submitted", "graded"}:
+            raise HTTPException(409, "Assessment has not been submitted.")
+
+        # Preserve submission independently of AI grading.
+        db.commit()
+
+        # Reacquire the schedule lock before grading.
+        schedule, assessment = get_assessment_context(
+            db, application_id, schedule_id,
+            application.candidate_id,
+        )
+
+        submission = db.query(AssessmentSubmission).filter(
+            AssessmentSubmission.assessment_id == assessment.id,
+        ).populate_existing().first()
+
+        if submission is None:
+            raise HTTPException(404, "Assessment attempt not found.")
+
+        grade_complete_assessment(submission)
+
+        result = {
+            "submission_id": submission.id,
+            "status": submission.status,
+            "total_score": submission.total_score,
+            "total_marks": assessment.total_marks,
+        }
+
+        db.commit()
+        return result
+
+    except AssessmentGradingError:
+        db.rollback()
+        raise HTTPException(
+            503, "AI grading is unavailable. Please retry."
+        ) from None
+
+    except Exception:
+        db.rollback()
+        raise
