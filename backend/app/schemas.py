@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import UUID4, StrictBool, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class UserRegister(BaseModel):
@@ -820,7 +820,50 @@ class RecruiterQuestionResult(AssessmentQuestionResponse):
     feedback: str | None
 
 
+class DeviceCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    consent: StrictBool
+    camera: StrictBool
+    microphone: StrictBool
+
+
+ProctoringType = Literal[
+    "page_hidden", "page_visible", "camera_unavailable", "camera_restored",
+    "microphone_unavailable", "microphone_restored", "monitoring_started",
+]
+
+
+class BrowserEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: UUID4
+    event_type: ProctoringType
+
+
+class ProctoringBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[BrowserEvent] = Field(min_length=1, max_length=12)
+
+    @model_validator(mode="after")
+    def unique_ids(self):
+        if len({item.event_id for item in self.events}) != len(self.events):
+            raise ValueError("Duplicate event identifier.")
+        return self
+
+
+class RecordedEvent(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    event_type: ProctoringType
+    received_at: datetime
+
+
+class ProctoringSummary(BaseModel):
+    indicator_count: int
+    counts: dict[str, int]
+    events: list[RecordedEvent]
+
+
 class RecruiterAssessmentResults(BaseModel):
+    proctoring: ProctoringSummary | None = None
     status: Literal["not_started", "in_progress", "submitted", "graded"]
     total_score: int | None = None
     mcq_score: int | None = None

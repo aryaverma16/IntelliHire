@@ -428,6 +428,10 @@ def test_secure_assessment_access(client, db_session):
     )
     db_session.commit()
 
+    assert client.get(path, headers=headers).status_code == 409
+    assert client.post(path + "/start", headers=headers, json={
+        "consent": True, "camera": True, "microphone": True,
+    }).status_code == 200
     # Authorized access during the assessment
     response = client.get(path, headers=headers)
     assert response.status_code == 200, response.text

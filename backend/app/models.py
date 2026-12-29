@@ -681,3 +681,17 @@ class AssessmentAnswer(Base):
     )
 
     question = relationship("AssessmentQuestion")
+
+
+class ProctoringEvent(Base):
+    __tablename__ = "proctoring_events"
+    __table_args__ = (
+        UniqueConstraint("submission_id", "event_id", name="uq_proctoring_submission_event"),
+        Index("ix_proctoring_submission_time", "submission_id", "received_at"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    submission_id = Column(Integer, ForeignKey("assessment_submissions.id", ondelete="CASCADE"), nullable=False)
+    event_id = Column(String(36), nullable=False)
+    event_type = Column(String(32), nullable=False)
+    received_at = Column(DateTime(timezone=True), nullable=False)

@@ -17,6 +17,9 @@ from backend.app.written_assessment import (
 from conftest import register_user, login_user
 
 
+CHECKS = {"consent": True, "camera": True, "microphone": True}
+
+
 @pytest.fixture
 def exam_context(client, db_session):
     recruiter = register_user(client, role="recruiter")
@@ -116,7 +119,7 @@ def test_submission_lifecycle(
 
     # Start assessment
     response = client.post(
-        path + "/start", headers=headers
+        path + "/start", json=CHECKS, headers=headers
     )
     assert response.status_code == 200, response.text
     submission_id = response.json()["id"]
@@ -124,7 +127,7 @@ def test_submission_lifecycle(
 
     # Repeated start must not create another attempt
     repeated = client.post(
-        path + "/start", headers=headers
+        path + "/start", json=CHECKS, headers=headers
     )
     assert repeated.status_code == 200
     assert repeated.json()["id"] == submission_id
@@ -235,6 +238,8 @@ def test_submission_security(
     ]:
         kwargs = {}
 
+        if suffix == "/start":
+            kwargs["json"] = CHECKS
         if method == "PUT":
             kwargs["json"] = {"answers": []}
 
@@ -253,7 +258,7 @@ def test_submission_security(
         ).status_code == 403
 
     assert client.post(
-        path + "/start", headers=headers
+        path + "/start", json=CHECKS, headers=headers
     ).status_code == 200
 
     invalid_payloads = [
@@ -359,7 +364,7 @@ def test_assessment_deadline(
 
     # Reject early examination attempts
     assert client.post(
-        path + "/start",
+        path + "/start", json=CHECKS,
         headers=headers,
     ).status_code == 403
 
@@ -371,7 +376,7 @@ def test_assessment_deadline(
     db_session.commit()
 
     assert client.post(
-        path + "/start",
+        path + "/start", json=CHECKS,
         headers=headers,
     ).status_code == 200
 
@@ -422,7 +427,7 @@ def test_assessment_deadline(
 
     # Prevent restarting an expired examination
     assert client.post(
-        path + "/start",
+        path + "/start", json=CHECKS,
         headers=headers,
     ).status_code == 403
 
@@ -465,7 +470,7 @@ def test_grading_api(client, db_session, exam_context, monkeypatch):
     ).status_code == 404
 
     assert client.post(
-        path + "/start", headers=headers
+        path + "/start", json=CHECKS, headers=headers
     ).status_code == 200
 
     assert client.post(
@@ -553,7 +558,7 @@ def test_grading_failure_recovery(
     recruiter = ctx["recruiter"]
 
     assert client.post(
-        path + "/start", headers=headers
+        path + "/start", json=CHECKS, headers=headers
     ).status_code == 200
 
     assert client.put(
@@ -646,7 +651,7 @@ def test_foreign_recruiter_cannot_grade(
     }
 
     assert client.post(
-        path + "/start", headers=ctx["headers"]
+        path + "/start", json=CHECKS, headers=ctx["headers"]
     ).status_code == 200
 
     assert client.post(
@@ -891,7 +896,7 @@ def test_recruiter_results_visibility_and_expiry(client, db_session, exam_contex
     assert client.get(url).status_code == 401
     assert client.get(url, headers=owner).json()["status"] == "not_started"
     assert client.get(path.rsplit("/", 2)[0] + "/0/assessment/results", headers=owner).status_code == 404
-    assert client.post(path + "/start", headers=ctx["headers"]).status_code == 200
+    assert client.post(path + "/start", json=CHECKS, headers=ctx["headers"]).status_code == 200
     assert client.put(path + "/answers", headers=ctx["headers"], json={
         "answers": [{"question_id": ctx["short_id"], "answer_text": "Private draft"}]
     }).status_code == 200
@@ -917,3 +922,96 @@ def test_recruiter_results_visibility_and_expiry(client, db_session, exam_contex
     foreign = register_user(client, role="recruiter")
     token = login_user(client, foreign["email"])
     assert client.get(url, headers={"Authorization": f"Bearer {token}"}).status_code == 404
+
+
+def test_proctoring_security_and_review(client, db_session, exam_context):
+    from uuid import uuid4
+
+    ctx = exam_context
+    path, candidate = ctx["path"], ctx["headers"]
+    url = path + "/proctoring-events"
+    batch = {"events": [
+        {"event_id": str(uuid4()), "event_type": kind}
+        for kind in ("monitoring_started", "page_hidden", "page_visible", "camera_unavailable",
+                     "camera_restored", "microphone_unavailable")
+    ]}
+
+    def report(headers=candidate, payload=batch):
+        return client.post(url, headers=headers, json=payload).status_code
+
+    assert report({}) == 401
+    assert report(ctx["recruiter"]) == 403
+    assert report(ctx["outsider"]) == 404
+    assert report() == 409
+    assert client.post(path + "/start", headers=candidate).status_code == 422
+    for field in CHECKS:
+        assert client.post(path + "/start", headers=candidate,
+                           json={**CHECKS, field: False}).status_code == 409
+    assert client.get(path + "/submission", headers=candidate).status_code == 404
+    assert client.post(path + "/start", headers=candidate, json=CHECKS).status_code == 200
+    item = batch["events"][0]
+    for invalid in ([], [item, item], [{**item, "event_type": "unknown"}],
+                    [{**item, "event_id": "bad"}], [{**item, "audio": "forbidden"}],
+                    [{"event_id": str(uuid4()), "event_type": "page_hidden"} for _ in range(13)]):
+        assert report(payload={"events": invalid}) == 422
+    assert report() == report() == 204
+    assert report(payload={"events": [{**item, "event_type": "page_hidden"}]}) == 409
+    db_session.expire_all()
+    summary = client.get(path + "/results", headers=ctx["recruiter"]).json()["proctoring"]
+    assert summary["indicator_count"] == 3
+    assert summary["counts"] == {"camera_unavailable": 1, "page_hidden": 1, "microphone_unavailable": 1}
+    assert len(summary["events"]) == 6
+    assert all(datetime.fromisoformat(e["received_at"]).tzinfo for e in summary["events"])
+    assert "proctoring" not in client.get(path + "/submission", headers=candidate).json()
+    assert client.post(path + "/submit", headers=candidate).status_code == 200
+    assert report() == 409
+    assert client.get(path + "/results", headers=ctx["recruiter"]).json()["proctoring"] == summary
+
+
+def test_proctoring_limit_and_deadline(client, db_session, exam_context):
+    from uuid import uuid4
+
+    ctx = exam_context
+    path, headers = ctx["path"], ctx["headers"]
+    assert client.post(path + "/start", headers=headers, json=CHECKS).status_code == 200
+
+    def send():
+        return client.post(path + "/proctoring-events", headers=headers, json={
+            "events": [{"event_id": str(uuid4()), "event_type": "page_hidden"} for _ in range(10)]
+        }).status_code
+
+    assert [send() for _ in range(4)] == [204, 204, 204, 429]
+    schedule = ctx["schedule"]
+    schedule.scheduled_at = datetime.now(timezone.utc) - timedelta(minutes=schedule.duration_minutes)
+    db_session.commit()
+    assert send() == 403
+    results = client.get(path + "/results", headers=ctx["recruiter"]).json()
+    assert results["status"] == "submitted"
+    assert results["proctoring"]["indicator_count"] == 30
+
+
+def test_proctoring_migration_round_trip(db_session):
+    from importlib import import_module
+    from uuid import uuid4
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect, text
+
+    migration = import_module("backend.migrations.versions.f328ba109cd2_proctoring_events")
+    # The fixture rolls back this schema along with the test transaction.
+    connection = db_session.connection()
+    schema = "proctoring_test_" + uuid4().hex
+    connection.execute(text(f"CREATE SCHEMA {schema}"))
+    connection.execute(text(f"SET LOCAL search_path TO {schema}"))
+    connection.execute(text("CREATE TABLE assessment_submissions (id INTEGER PRIMARY KEY)"))
+    with Operations.context(MigrationContext.configure(connection)):
+        migration.upgrade()
+        inspector = inspect(connection)
+        assert inspector.has_table("proctoring_events", schema=schema)
+        assert inspector.get_foreign_keys("proctoring_events", schema=schema)[0]["options"]["ondelete"] == "CASCADE"
+        assert inspector.get_unique_constraints("proctoring_events", schema=schema)[0]["column_names"] == [
+            "submission_id", "event_id"
+        ]
+        migration.downgrade()
+        assert not inspect(connection).has_table("proctoring_events", schema=schema)

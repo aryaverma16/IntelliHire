@@ -79,6 +79,8 @@ from .schemas import (
     WrittenAssessmentResponse,
     AssessmentAnswersRequest,
     AssessmentSubmissionResponse,
+    DeviceCheck,
+    ProctoringBatch,
     RecruiterAssessmentResults,
     RecruiterQuestionResult,
 )
@@ -130,6 +132,7 @@ from .assessment_grading import (
     grade_complete_assessment,
 )
 
+from .proctoring import review_events, store_events
 from .assessment_submission import (
     get_assessment_context,
     validate_assessment_window,
@@ -2886,7 +2889,31 @@ def get_written_assessment(
     if assessment is None:
         raise HTTPException(404, "Assessment has not been generated.")
 
+    if not db.query(AssessmentSubmission).filter_by(
+        assessment_id=assessment.id, status="in_progress"
+    ).first():
+        raise HTTPException(409, "Start the assessment before viewing questions.")
     return assessment
+
+
+@app.post(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/proctoring-events",
+    status_code=204,
+)
+def report_proctoring_events(
+    application_id: int,
+    schedule_id: int,
+    payload: ProctoringBatch,
+    candidate: User = Depends(require_roles("candidate")),
+    db: Session = Depends(get_db),
+):
+    schedule, assessment = get_assessment_context(db, application_id, schedule_id, candidate.id)
+    validate_assessment_window(schedule)
+    submission = db.query(AssessmentSubmission).filter_by(assessment_id=assessment.id).first()
+    if submission is None or submission.status != "in_progress":
+        raise HTTPException(409, "An active attempt is required.")
+    store_events(db, submission.id, payload)
+    db.commit()
 
 
 @app.post(
@@ -2894,6 +2921,7 @@ def get_written_assessment(
     response_model=AssessmentSubmissionResponse,
 )
 def start_assessment(
+    checks: DeviceCheck,
     application_id: int,
     schedule_id: int,
     candidate: User = Depends(require_roles("candidate")),
@@ -2905,6 +2933,9 @@ def start_assessment(
         )
 
         validate_assessment_window(schedule)
+
+        if not (checks.consent and checks.camera and checks.microphone):
+            raise HTTPException(409, "Consent and both device checks are required.")
 
         submission = get_or_create_submission(
             db, assessment
@@ -3077,8 +3108,9 @@ def get_assessment_results(
         return RecruiterAssessmentResults(status="not_started")
 
     finalize_expired_assessment(db, schedule, submission)
+    proctoring = review_events(db, submission.id)
     if submission.status == "in_progress":
-        return RecruiterAssessmentResults(status="in_progress")
+        return RecruiterAssessmentResults(status="in_progress", proctoring=proctoring)
 
     answers = {answer.question_id: answer for answer in submission.answers}
     questions = []
@@ -3099,6 +3131,7 @@ def get_assessment_results(
         ))
 
     results = RecruiterAssessmentResults(
+        proctoring=proctoring,
         status=submission.status,
         total_score=submission.total_score,
         mcq_score=sum(q.awarded_marks for q in questions if q.question_type == "mcq"),

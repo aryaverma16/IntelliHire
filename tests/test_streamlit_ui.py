@@ -823,9 +823,16 @@ def test_unique_evidence_text():
 
 
 def _assessment_dashboard(
-    monkeypatch, start_offset_minutes, fail_first_save=False
+    monkeypatch, start_offset_minutes, fail_first_save=False, report=None, real_monitor=False
 ):
     from datetime import datetime, timezone, timedelta
+
+    from types import SimpleNamespace
+    from streamlit_app import proctoring
+    if report is None:
+        report = {"checked": True, "camera": True, "microphone": True}
+    if not real_monitor:
+        monkeypatch.setattr(proctoring, "device_monitor", lambda **kw: SimpleNamespace(report=report))
 
     schedule_path = "/applications/12/interview-schedule"
     calls = []
@@ -891,7 +898,12 @@ def _assessment_dashboard(
 
             return FakeResponse(200, submission)
 
+        if method == "POST" and path == f"{assessment_path}/proctoring-events":
+            assert submission and submission["status"] == "in_progress"
+            return FakeResponse(204, {})
+
         if method == "POST" and path == f"{assessment_path}/start":
+            assert kwargs["json"] == {"consent": True, "camera": True, "microphone": True}
             if submission is None:
                 submission = {
                     "id": 201,
@@ -1193,6 +1205,10 @@ def test_recruiter_assessment_results_retry_and_review(monkeypatch):
         assert any(status.replace("_", " ").capitalize() in m.value for m in app.markdown)
         assert not any(b.label == "Generate Evaluation" for b in app.button)
 
+    results["proctoring"] = {
+        "indicator_count": 1, "counts": {"page_hidden": 1},
+        "events": [{"event_type": "page_hidden", "received_at": "2026-01-01T12:03:01Z"}],
+    }
     results.update(status="submitted", total_score=None, mcq_score=0, short_answer_score=None,
                    questions=[dict(position=11, question_type="short_answer", marks=2,
                                    question_text="Explain indexing.", options=None,
@@ -1200,6 +1216,8 @@ def test_recruiter_assessment_results_retry_and_review(monkeypatch):
                                    awarded_marks=None, feedback=None)])
     app.run(timeout=30)
     assert not attempts
+    assert any("Page hidden (1)" in m.value for m in app.markdown)
+    assert any("2026-01-01 12:03:01" in str(frame.value) for frame in app.dataframe)
     assert {"My explanation", "Reference", "Pending evaluation"} <= {t.value for t in app.text}
     app.button(key="grade_assessment_51").click().run(timeout=30)
     assert any("retry" in e.value for e in app.error)
@@ -1210,3 +1228,42 @@ def test_recruiter_assessment_results_retry_and_review(monkeypatch):
     assert any("human review" in w.value for w in app.warning)
     assert any(t.value == "Clear explanation." for t in app.text)
     assert not any(b.label == "Generate Evaluation" for b in app.button)
+
+
+def test_proctoring_consent_reconnect_and_reruns(monkeypatch):
+    report = {}
+    app, _, calls = _assessment_dashboard(monkeypatch, -5, report=report)
+    assert not app.exception
+    assert not any(b.label == "Start Assessment" for b in app.button)
+    report.update(camera=True, microphone=False, checked=False)
+    app.run(timeout=30)
+    assert not any(b.label == "Start Assessment" for b in app.button)
+    report.update(microphone=True, checked=True)
+    app.run(timeout=30)
+    app.button(key="start_assessment_51").click().run(timeout=30)
+    report.update(camera=False, events=[{
+        "event_id": "b48a4116-3f86-47df-89af-8da9899c8328", "event_type": "camera_unavailable",
+    }])
+    app.run(timeout=30)
+    assert any("Restore camera" in w.value for w in app.warning)
+    app.radio(key="answer_51_1").set_value("Python").run(timeout=30)
+    report.update(camera=True)
+    app.run(timeout=30)
+    assert not app.exception
+    assert sum(path.endswith("/proctoring-events") for _, path in calls) == 1
+    report.clear()
+    app.run(timeout=30)
+    assert not any(r.key == "answer_51_1" for r in app.radio)
+    assert any(m.label == "Time remaining" for m in app.metric)
+    report.update(camera=True, microphone=True, checked=True)
+    app.run(timeout=30)
+    assert app.radio(key="answer_51_1").value == "Python"
+    assert sum(path.endswith("/start") for _, path in calls) == 1
+
+
+def test_proctoring_component_waits_for_consent(monkeypatch):
+    app, _, calls = _assessment_dashboard(monkeypatch, -5, real_monitor=True)
+    assert not app.exception
+    assert any("No audio or video" in c.value for c in app.caption)
+    assert not any(b.label == "Start Assessment" for b in app.button)
+    assert not any(method == "POST" for method, _ in calls)

@@ -406,3 +406,65 @@ No project license is currently included. Until the project owner and any academ
 - `backend/migrations/`: Alembic migration environment and additive Phase 2–5 schema migrations.
 - `streamlit_app/`: Streamlit UI and shared API client/configuration.
 - `tests/`: database-isolated API and integration tests.
+
+## Phase 1 written assessment monitoring
+
+Use HTTPS or localhost and a browser supporting MediaDevices, Page Visibility and
+crypto.randomUUID. The Streamlit v2 component runs in the assessment page.
+It requests camera and microphone access only after the candidate clicks
+**I consent — enable camera and microphone**. It checks track availability on
+changes and every second. No media is played, recorded, analysed or uploaded.
+No device identifiers, tab URLs, biometric data or free-text reports are collected.
+
+Before launching the updated backend, confirm that DATABASE_URL targets the intended
+non-production environment. With the project virtual environment active, run
+`cd backend && alembic upgrade head`. Revision `f328ba109cd2` follows
+`d9e130028df3` and adds only the proctoring_events table and its indexes.
+Downgrading drops the table and its history. Deleting a submission cascades to its
+events. Review retention requirements before operational use.
+
+### API and review
+
+All paths below are relative to
+`/applications/{application_id}/interview-schedule/{schedule_id}/assessment`.
+
+- Candidate clients must now POST `/start` with
+  `{"consent":true,"camera":true,"microphone":true}` after successful checks.
+  Fetching questions requires an active attempt. Refreshing the page requires a
+  fresh consent click and device check to continue the saved attempt. The scheduled
+  deadline keeps running. During a device interruption, the candidate can retry
+  access, keep answering and submit. The browser releases tracks on page exit,
+  component removal (including logout and submission) and local deadline expiry.
+- Streamlit forwards candidate-authenticated POST requests to `/proctoring-events`.
+  The browser component never receives the API token. Each batch contains 1–12
+  events with UUIDv4 event_id and an allowlisted event_type. The existing schedule
+  lock serializes submissions, event writes and rate checks. Replayed IDs are
+  idempotent. New events are capped at 30 per rolling minute and 300 per attempt.
+  Excess batches receive HTTP 429. No events are accepted outside an active attempt.
+- The owning recruiter can open **Written assessment results** and click
+  **Refresh results** (GET `/results`). The review count includes page_hidden,
+  camera_unavailable and microphone_unavailable. The timeline also shows
+  page_visible, camera_restored, microphone_restored and monitoring_started.
+  Times are UTC server receipt times. No indicators change marks or hiring status.
+
+### Limitations and verification
+
+Browser reports are self-reported and can be forged or suppressed. A hidden page
+may mean a switched tab, minimized window or locked screen. Switching to another
+window while the page stays visible may go undetected. A live track cannot
+establish who is present or what the device captures. System interruptions can
+produce false positives. This is not tamper-proof. Human review is required.
+The component retains only the last 12 transitions in memory. Network loss,
+background throttling, refresh, simultaneous tabs, rate limits or closing the
+page before delivery can cause gaps or delays. A missing report does not prove
+continuous monitoring. Device permission grants may persist in browser settings
+even after tracks stop.
+
+Use the dedicated functional database as described under Testing and run
+`python -m pytest -q`. Run `node --test tests/proctoring.test.mjs` with Node 20+
+for simulated browser events and track cleanup. No npm install is needed.
+For a hardware check, use a test candidate with an accepted invitation during
+its scheduled window. Deny access, allow both devices and retry, start, switch
+tabs, reconnect a device, refresh and resume. Verify saved answers and the
+unchanged deadline. Submit and check the browser capture indicator turns off.
+Repeat with logout and expiry. Review the event timeline as the job owner.

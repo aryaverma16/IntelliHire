@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from streamlit_app.proctoring import check_devices
 from streamlit_app.api_client import APIRequestFailure, api_request, build_recruiter_assistant_payload
 
 
@@ -678,6 +679,27 @@ def _render_assessment_results(application_id: int, schedule_id: int, token: str
     results = response.json()
     status = results["status"]
     st.write("**Assessment status:**", status.replace("_", " ").capitalize())
+    summary = results.get("proctoring")
+    if summary:
+        st.markdown(f"**Proctoring indicators for review · {summary['indicator_count']}**")
+        st.caption(
+            "Browser reports require human review. Device problems and hidden pages "
+            "do not prove misconduct or affect marks. Missing reports can reflect monitoring gaps."
+        )
+        if summary["counts"]:
+            st.write(" · ".join(
+                f"{name.replace('_', ' ').capitalize()} ({count})"
+                for name, count in summary["counts"].items()
+            ))
+        if summary["events"]:
+            st.dataframe([
+                {"Event": event["event_type"].replace("_", " ").capitalize(),
+                 "Received (UTC)": datetime.fromisoformat(event["received_at"]).astimezone(
+                     timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+                for event in summary["events"]
+            ], hide_index=True)
+        else:
+            st.info("No monitoring reports received.")
     if status in {"not_started", "in_progress"}:
         st.caption("Answers will be available after submission.")
         return
@@ -2346,41 +2368,33 @@ def candidate_dashboard(user: dict):
 
                             st.success("Your written assessment is now available.")
 
-                            if st.button(
+                            active = submission_response.status_code == 200
+                            ready = check_devices(schedule["id"], deadline, active, assessment_path, token)
+                            if active:
+                                _render_assessment_timer(deadline)
+                            if not ready:
+                                continue
+
+                            if not active and st.button(
                                 "Start Assessment",
                                 key=f"start_assessment_{schedule['id']}",
                             ):
                                 start_response = api_request(
                                     "POST",
-                                    f"{schedule_path}/{schedule['id']}/assessment/start",
+                                    f"{assessment_path}/start",
                                     token=token,
+                                    json={"consent": True, "camera": True, "microphone": True},
                                 )
 
                                 if start_response is not None and start_response.status_code == 200:
-                                    submission = start_response.json()
-
-                                    if submission["status"] == "in_progress":
-                                        st.session_state[
-                                            f"assessment_started_{schedule['id']}"
-                                        ] = True
-
-                                        st.session_state[
-                                            f"assessment_draft_{schedule['id']}"
-                                        ] = {
-                                            answer["question_id"]: answer["answer_text"]
-                                            for answer in submission["answers"]
-                                        }
-                                    else:
-                                        st.success("Your assessment has already been submitted.")
+                                    st.rerun()
                                 else:
                                     handle_api_failure(
                                         start_response,
                                         "Could not start your assessment.",
                                     )
 
-                            if st.session_state.get(
-                                f"assessment_started_{schedule['id']}"
-                            ):
+                            if active:
                                 assessment_response = api_request(
                                     "GET",
                                     f"{schedule_path}/{schedule['id']}/assessment",
@@ -2393,7 +2407,6 @@ def candidate_dashboard(user: dict):
                                 ):
                                     assessment = assessment_response.json()
                                     st.subheader("Written Assessment")
-                                    _render_assessment_timer(deadline)
                                     st.caption(
                                         f"Total marks: {assessment['total_marks']}"
                                     )
