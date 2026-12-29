@@ -21,6 +21,8 @@ def get_assessment_context(
     application_id: int,
     schedule_id: int,
     candidate_id: int,
+    *,
+    allow_ungenerated: bool = False,
 ):
     application = db.query(Application).filter(
         Application.id == application_id,
@@ -45,7 +47,7 @@ def get_assessment_context(
         WrittenAssessment.schedule_id == schedule_id,
     ).first()
 
-    if assessment is None:
+    if assessment is None and not allow_ungenerated:
         raise HTTPException(404, "Assessment has not been generated.")
 
     return schedule, assessment

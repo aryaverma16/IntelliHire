@@ -1157,3 +1157,56 @@ def test_assessment_autosave_recovery(monkeypatch):
         "submitted successfully" in s.value
         for s in app.success
     )
+
+
+def test_recruiter_assessment_results_retry_and_review(monkeypatch):
+    app = _assistant_dashboard_app(monkeypatch, [])
+    fallback = api_client.api_request
+    schedule = "/applications/12/interview-schedule"
+    path = schedule + "/51/assessment"
+    results = {"status": "not_started"}
+    attempts = []
+
+    def request(method, url, *, token=None, **kwargs):
+        if url == schedule:
+            return FakeResponse(200, {"id": 51, "status": "accepted", "duration_minutes": 30,
+                                      "scheduled_at": "2026-01-01T12:00:00+00:00"})
+        if url == path + "/results":
+            assert method == "GET" and token == "test-token"
+            return FakeResponse(200, results)
+        if url == path + "/grade":
+            assert method == "POST" and token == "test-token"
+            attempts.append(url)
+            if len(attempts) == 1:
+                return FakeResponse(503, {"detail": "AI grading is unavailable. Please retry."})
+            results.update(status="graded", total_score=2, short_answer_score=2)
+            results["questions"][0].update(awarded_marks=2, feedback="Clear explanation.")
+            return FakeResponse(200, {"status": "graded"})
+        return fallback(method, url, token=token, **kwargs)
+
+    monkeypatch.setattr(api_client, "api_request", request)
+    _load_first_recruiter_application_details(app)
+    for status in ("not_started", "in_progress"):
+        results["status"] = status
+        app.run(timeout=30)
+        assert not app.exception
+        assert any(status.replace("_", " ").capitalize() in m.value for m in app.markdown)
+        assert not any(b.label == "Generate Evaluation" for b in app.button)
+
+    results.update(status="submitted", total_score=None, mcq_score=0, short_answer_score=None,
+                   questions=[dict(position=11, question_type="short_answer", marks=2,
+                                   question_text="Explain indexing.", options=None,
+                                   candidate_answer="My explanation", expected_answer="Reference",
+                                   awarded_marks=None, feedback=None)])
+    app.run(timeout=30)
+    assert not attempts
+    assert {"My explanation", "Reference", "Pending evaluation"} <= {t.value for t in app.text}
+    app.button(key="grade_assessment_51").click().run(timeout=30)
+    assert any("retry" in e.value for e in app.error)
+    app.button(key="grade_assessment_51").click().run(timeout=30)
+    assert not app.exception
+    assert len(attempts) == 2
+    assert {"2 / 20", "0 / 10", "2 / 10"} <= {m.value for m in app.metric}
+    assert any("human review" in w.value for w in app.warning)
+    assert any(t.value == "Clear explanation." for t in app.text)
+    assert not any(b.label == "Generate Evaluation" for b in app.button)

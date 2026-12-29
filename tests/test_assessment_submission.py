@@ -520,6 +520,19 @@ def test_grading_api(client, db_session, exam_context, monkeypatch):
     assert answers[ctx["question_id"]].awarded_marks == 1
     assert answers[ctx["short_id"]].awarded_marks == 2
 
+    db_session.expire_all()
+    results = client.get(path + "/results", headers=recruiter).json()
+    assert results["status"] == "graded"
+    assert (results["total_score"], results["mcq_score"], results["short_answer_score"]) == (3, 1, 2)
+    assert len(results["questions"]) == 15
+    short = results["questions"][10]
+    assert short["candidate_answer"] == "Correct explanation"
+    assert short["expected_answer"] == "Expected answer"
+    assert short["awarded_marks"] == 2
+    assert short["feedback"] == "Correct explanation."
+    candidate = client.get(path + "/submission", headers=headers).json()
+    assert all(set(answer) == {"question_id", "answer_text"} for answer in candidate["answers"])
+
     repeated = client.post(
         path + "/grade", headers=recruiter
     )
@@ -868,3 +881,39 @@ def test_concurrent_grading(test_engine, monkeypatch):
             ).delete(synchronize_session=False)
 
             db.commit()
+
+
+def test_recruiter_results_visibility_and_expiry(client, db_session, exam_context):
+    ctx = exam_context
+    path = ctx["path"]
+    url = path + "/results"
+    owner = ctx["recruiter"]
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=owner).json()["status"] == "not_started"
+    assert client.get(path.rsplit("/", 2)[0] + "/0/assessment/results", headers=owner).status_code == 404
+    assert client.post(path + "/start", headers=ctx["headers"]).status_code == 200
+    assert client.put(path + "/answers", headers=ctx["headers"], json={
+        "answers": [{"question_id": ctx["short_id"], "answer_text": "Private draft"}]
+    }).status_code == 200
+    draft = client.get(url, headers=owner).json()
+    assert draft["status"] == "in_progress"
+    assert draft["questions"] == []
+    assert draft["total_score"] is None
+
+    schedule = ctx["schedule"]
+    schedule.scheduled_at = datetime.now(timezone.utc) - timedelta(minutes=schedule.duration_minutes + 1)
+    db_session.commit()
+    submitted = client.get(url, headers=owner).json()
+    assert submitted["status"] == "submitted"
+    assert submitted["mcq_score"] == 0
+    assert submitted["short_answer_score"] is None
+    assert submitted["questions"][10]["candidate_answer"] == "Private draft"
+    assert submitted["questions"][10]["awarded_marks"] is None
+    db_session.expire_all()
+    assert db_session.query(AssessmentSubmission).filter_by(
+        assessment_id=ctx["assessment_id"]
+    ).one().status == "submitted"
+    assert client.get(url, headers=ctx["headers"]).status_code == 403
+    foreign = register_user(client, role="recruiter")
+    token = login_user(client, foreign["email"])
+    assert client.get(url, headers={"Authorization": f"Bearer {token}"}).status_code == 404

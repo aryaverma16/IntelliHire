@@ -667,6 +667,57 @@ def _recruiter_assistant_panel(job: dict, token: str, applications: list[dict]):
         )
 
 
+def _render_assessment_results(application_id: int, schedule_id: int, token: str):
+    path = f"/applications/{application_id}/interview-schedule/{schedule_id}/assessment"
+    st.button("Refresh results", key=f"refresh_results_{schedule_id}")
+    response = api_request("GET", f"{path}/results", token=token)
+    if response is None or response.status_code != 200:
+        handle_api_failure(response, "Could not load assessment results")
+        return
+
+    results = response.json()
+    status = results["status"]
+    st.write("**Assessment status:**", status.replace("_", " ").capitalize())
+    if status in {"not_started", "in_progress"}:
+        st.caption("Answers will be available after submission.")
+        return
+
+    st.warning("AI-generated short-answer evaluations require human review before any hiring decision.")
+    if status == "submitted":
+        if st.button("Generate Evaluation", key=f"grade_assessment_{schedule_id}"):
+            with st.spinner("Evaluating short answers…"):
+                grade = api_request("POST", f"{path}/grade", token=token, timeout=180)
+            if grade is not None and grade.status_code == 200:
+                st.rerun()
+            handle_api_failure(grade, "Could not generate evaluation")
+            st.caption("Refresh results to check the latest status, then retry Generate Evaluation if needed.")
+
+    for column, (label, field, maximum) in zip(st.columns(3), [
+        ("Total score", "total_score", 20),
+        ("MCQ score", "mcq_score", 10),
+        ("Short-answer score", "short_answer_score", 10),
+    ]):
+        score = results[field]
+        column.metric(label, "Pending" if score is None else f"{score} / {maximum}")
+
+    for question in results["questions"]:
+        st.divider()
+        kind = "MCQ" if question["question_type"] == "mcq" else "Short answer"
+        marks = question["awarded_marks"]
+        score = "Pending" if marks is None else f"{marks} / {question['marks']}"
+        st.markdown(f"**Question {question['position']} · {kind} · {score}**")
+        st.text(question["question_text"])
+        if question["options"]:
+            st.text(" • ".join(question["options"]))
+        for label, value in [
+            ("Candidate answer", question["candidate_answer"].strip() or "Unanswered"),
+            ("Expected answer", question["expected_answer"]),
+            ("Feedback", question["feedback"] or "Pending evaluation"),
+        ]:
+            st.caption(label)
+            st.text(value)
+
+
 def recruiter_dashboard(user: dict):
     token = st.session_state["access_token"]
     _dashboard_welcome(
@@ -991,6 +1042,11 @@ def recruiter_dashboard(user: dict):
                         schedule_response,
                         "Could not load the assessment schedule."
                     )
+            if (schedule_response is not None and schedule_response.status_code == 200
+                    and schedule["status"] == "accepted"):
+                with st.expander("Written assessment results"):
+                    _render_assessment_results(application["id"], schedule["id"], token)
+
             download_key = f"resume_download_{application['id']}"
             if resume_col.button("Load resume", key=f"load_resume_{application['id']}"):
                 resume_response = api_request(

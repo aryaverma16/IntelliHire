@@ -811,3 +811,18 @@ class AssessmentSubmissionResponse(BaseModel):
     started_at: datetime
     submitted_at: datetime | None = None
     answers: list[AssessmentSavedAnswer]
+
+
+class RecruiterQuestionResult(AssessmentQuestionResponse):
+    candidate_answer: str
+    expected_answer: str
+    awarded_marks: int | None
+    feedback: str | None
+
+
+class RecruiterAssessmentResults(BaseModel):
+    status: Literal["not_started", "in_progress", "submitted", "graded"]
+    total_score: int | None = None
+    mcq_score: int | None = None
+    short_answer_score: int | None = None
+    questions: list[RecruiterQuestionResult] = Field(default_factory=list)

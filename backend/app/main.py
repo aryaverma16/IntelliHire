@@ -79,6 +79,8 @@ from .schemas import (
     WrittenAssessmentResponse,
     AssessmentAnswersRequest,
     AssessmentSubmissionResponse,
+    RecruiterAssessmentResults,
+    RecruiterQuestionResult,
 )
 from .semantic_matching import analyze_resume_against_jd
 from .matching_service import analyze_match, matching_artifact_versions, matching_result_is_stale, source_fingerprint
@@ -3037,6 +3039,79 @@ def submit_assessment(
         raise
 
 
+def _recruiter_assessment_application(db: Session, application_id: int, recruiter: User):
+    application = db.query(Application).join(
+        Job, Job.id == Application.job_id
+    ).filter(
+        Application.id == application_id,
+        Job.recruiter_id == recruiter.id,
+    ).first()
+
+    if application is None:
+        raise HTTPException(404, "Application not found.")
+    return application
+
+
+@app.get(
+    "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/results",
+    response_model=RecruiterAssessmentResults,
+)
+def get_assessment_results(
+    application_id: int,
+    schedule_id: int,
+    recruiter: User = Depends(require_roles("recruiter")),
+    db: Session = Depends(get_db),
+):
+    application = _recruiter_assessment_application(db, application_id, recruiter)
+    schedule, assessment = get_assessment_context(
+        db, application_id, schedule_id, application.candidate_id,
+        allow_ungenerated=True,
+    )
+    if assessment is None:
+        return RecruiterAssessmentResults(status="not_started")
+
+    submission = db.query(AssessmentSubmission).filter(
+        AssessmentSubmission.assessment_id == assessment.id,
+    ).first()
+    if submission is None:
+        return RecruiterAssessmentResults(status="not_started")
+
+    finalize_expired_assessment(db, schedule, submission)
+    if submission.status == "in_progress":
+        return RecruiterAssessmentResults(status="in_progress")
+
+    answers = {answer.question_id: answer for answer in submission.answers}
+    questions = []
+    for question in assessment.questions:
+        # Finalization persists an answer row even for skipped questions.
+        answer = answers[question.id]
+        questions.append(RecruiterQuestionResult(
+            id=question.id,
+            position=question.position,
+            question_type=question.question_type,
+            question_text=question.question_text,
+            options=question.options,
+            marks=question.marks,
+            candidate_answer=answer.answer_text,
+            expected_answer=question.correct_answer,
+            awarded_marks=answer.awarded_marks,
+            feedback=answer.feedback,
+        ))
+
+    results = RecruiterAssessmentResults(
+        status=submission.status,
+        total_score=submission.total_score,
+        mcq_score=sum(q.awarded_marks for q in questions if q.question_type == "mcq"),
+        short_answer_score=(
+            sum(q.awarded_marks for q in questions if q.question_type == "short_answer")
+            if submission.status == "graded" else None
+        ),
+        questions=questions,
+    )
+    db.commit()  # Persist deadline finalization independently of grading.
+    return results
+
+
 @app.post(
     "/applications/{application_id}/interview-schedule/{schedule_id}/assessment/grade"
 )
@@ -3047,16 +3122,7 @@ def grade_assessment(
     db: Session = Depends(get_db),
 ):
     try:
-        application = db.query(Application).join(
-            Job, Job.id == Application.job_id
-        ).filter(
-            Application.id == application_id,
-            Job.recruiter_id == recruiter.id,
-        ).first()
-
-        if application is None:
-            raise HTTPException(404, "Application not found.")
-
+        application = _recruiter_assessment_application(db, application_id, recruiter)
         schedule, assessment = get_assessment_context(
             db, application_id, schedule_id,
             application.candidate_id,
