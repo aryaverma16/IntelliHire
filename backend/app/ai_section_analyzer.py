@@ -1,4 +1,3 @@
-from sklearn.metrics.pairwise import cosine_similarity
 import re
 
 from .model_registry import get_sentence_transformer
@@ -737,6 +736,8 @@ def classify_jd_block(
     # Generate embedding for the JD block
     # --------------------------------------------------------
 
+    from sklearn.metrics.pairwise import cosine_similarity
+
     block_embedding = get_sentence_transformer().encode(
         [block],
         normalize_embeddings=True
@@ -844,6 +845,8 @@ def classify_short_resume_block(
     This function gives short blocks a semantic comparison
     against the resume section descriptions.
     """
+
+    from sklearn.metrics.pairwise import cosine_similarity
 
     block_embedding = get_sentence_transformer().encode(
         [block],

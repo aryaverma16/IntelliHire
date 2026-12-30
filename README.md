@@ -64,6 +64,8 @@ The primary maintained test suite is in `tests/`. The supported UI is Streamlit.
 
 ## Install and configure
 
+For the hosted setup, see [Deploy to Render and Streamlit Community Cloud](#deploy-to-render-and-streamlit-community-cloud). The root `requirements.txt` combines both services and the local test tools.
+
 From the project root:
 
 ```bash
@@ -393,16 +395,74 @@ The feature does not score candidates, modify matching/scoring results, or expos
 
 For a portfolio demonstration before the public safeguards are complete, prefer synthetic records, restrict access, disable or carefully gate external AI processing, and do not invite real applicants to upload personal documents.
 
-## Deployment status
+## Deploy to Render and Streamlit Community Cloud
 
-This repository documents a local Streamlit + FastAPI + PostgreSQL application. A public cloud deployment has not been established by these instructions. Streamlit Community Cloud can host the UI, but the full backend workload needs a separate persistent API service, PostgreSQL, private file storage, FFmpeg/FFprobe, and enough memory/CPU for PyTorch, Sentence Transformers, and Whisper. A low-memory free API tier is not suitable for the complete video/ML workload. Configure platform secrets rather than committing environment files; use a fresh deployment database and a separately controlled migration release step.
+Use `aryaverma16/IntelliHire`, branch `main`, once these configuration files are present there. The browser connects to Streamlit over HTTPS. Streamlit's Python server calls Render over HTTPS. Only Render connects to Neon and the AI provider. No browser CORS exception is needed for this flow.
 
-### Cloud configuration
+### 1. Neon and backend environment
 
-- Run Streamlit on port 8501 behind HTTPS with WebSocket support. Keep XSRF protection enabled. Allow camera and microphone for the UI origin and check iframe permissions if embedded.
-- Run `python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8001` on a private network. Set the UI’s `INTELLIHIRE_API_URL` to the reachable service URL. Loopback only works for a shared network namespace. Direct Uvicorn commands use their CLI flags. Restrict API documentation and apply login, signup, upload and inference limits at ingress. Restrict access to trusted users while recruiter signup is open.
-- Use certificate-verified PostgreSQL TLS, backups and a separate migration job. Mount private persistent storage at the project’s `uploads/` on the API service. Share it across replicas or start with one instance. Pre-cache models and allow enough request time for synchronous processing. Exclude local secrets, uploads, notebooks and Git metadata from container builds.
-- Before using real records, review provider retention, candidate consent, log redaction and deletion policies. Smoke-test device denial, recovery, expiry and submission over the deployed HTTPS origin.
+Use the existing migrated Neon database. Do not initialize a new database, run `backend/run.py`, or add migrations to container startup. For future schema changes, run a separate reviewed Alembic release against the direct Neon endpoint after a backup. The runtime image excludes migration scripts.
+
+In Render's Environment panel, set these values at runtime. Never include credentials in the build context, Dockerfile, frontend or Git.
+
+| Render variable | Value |
+|---|---|
+| `DATABASE_URL` | Required. Use the Neon connection URI for the intended branch and database with a restricted application role. See below. |
+| `JWT_SECRET_KEY` | Required. Generate at least 32 random bytes and store the encoded secret persistently across restarts. |
+| `JWT_ACCESS_TOKEN_MINUTES` | Optional, default `15`. Valid range 5–120. |
+| `PORT` | Supplied by Render. The image defaults to `10000` and ignores local `INTELLIHIRE_API_HOST` and `INTELLIHIRE_API_PORT`. |
+| `INTELLIHIRE_RAG_API_BASE_URL`, `INTELLIHIRE_RAG_MODEL`, `INTELLIHIRE_RAG_API_KEY` | Configure all three for recruiter Q&A, interview practice, assessment generation and grading nonblank short answers. Use an approved HTTPS provider. |
+| `INTELLIHIRE_VIDEO_STORAGE_DIR` | Leave unset for `/app/uploads/videos`. Keep any override under the persistent mount. |
+| `INTELLIHIRE_MAX_VIDEO_BYTES` | Default `104857600` (100 MiB). |
+| `INTELLIHIRE_FFMPEG_PATH`, `INTELLIHIRE_FFPROBE_PATH` | Defaults `ffmpeg` and `ffprobe`, both installed in the image. |
+| `INTELLIHIRE_WHISPER_MODEL`, `INTELLIHIRE_WHISPER_DEVICE`, `INTELLIHIRE_WHISPER_COMPUTE_TYPE` | Defaults `base`, `cpu`, `int8`. |
+
+Use the SQLAlchemy **`postgresql+psycopg://`** scheme. Keep Neon's actual hostname (including `-pooler` if using a pooled connection), percent-encoded credentials, database name and other required options. Set each TLS option only once. For the Debian image the URL shape is:
+
+```text
+postgresql+psycopg://USER:ENCODED_PASSWORD@NEON_HOST:5432/DATABASE?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt&channel_binding=require
+```
+
+Use a role with schema usage, table DML and sequence privileges. Keep administrative credentials and all test URLs off both services. See [Neon connection security](https://neon.com/docs/connect/connect-securely).
+
+### 2. Render Web Service
+
+| Dashboard setting | Value |
+|---|---|
+| Service type and runtime | Web Service, Docker |
+| Repository and branch | `aryaverma16/IntelliHire`, `main` |
+| Region | Choose the closest available region to Neon |
+| Root Directory | Leave blank (repository root) |
+| Dockerfile Path and build context | `./Dockerfile` and `.` |
+| Build, pre-deploy and Docker Command overrides | Leave blank. Render builds the Dockerfile and runs its CMD. |
+| Health Check Path | `/healthz` |
+| Instances | One instance with one Uvicorn worker |
+| Persistent disk | Mount at `/app/uploads`. Verify runtime UID 10001 can write to it. |
+| Auto-deploy | Disable for a manually controlled first rollout |
+
+The image uses Python 3.12, CPU PyTorch, FFmpeg/FFprobe, libpq, CA certificates, timezone data and a non-root runtime user. Uvicorn binds to `0.0.0.0` on `PORT`. No startup migration or model download runs. `GET /healthz` returns HTTP 200 and `{"status":"ok"}` for a live process. It does not establish database, storage, JWT or provider readiness.
+
+For a local Linux AMD64 build check from the repository root, run `docker build --platform linux/amd64 -t intellihire-api .`. The build needs access to Debian, PyPI and the [PyTorch CPU index](https://download.pytorch.org/whl/cpu/torch/). See [Render Docker settings](https://render.com/docs/docker) and [port binding](https://render.com/docs/web-services#port-binding).
+
+### 3. Streamlit Community Cloud
+
+Create an app from GitHub with repository `aryaverma16/IntelliHire`, branch `main`, main file `streamlit_app/app.py`. In Advanced settings choose Python **3.12**. Community Cloud looks beside the entrypoint first, so it uses `streamlit_app/requirements.txt` instead of installing the backend ML stack. No custom build command is needed.
+
+Set this **top-level** TOML entry in Streamlit Secrets, replacing the hostname with the actual public Render service hostname. Do not append `/healthz`, `/docs` or an API path.
+
+```toml
+INTELLIHIRE_API_URL = "https://YOUR-SERVICE.onrender.com"
+```
+
+Keep database, JWT and provider secrets exclusively on Render. Keep XSRF protection enabled. Use HTTPS and grant camera and microphone access on the Streamlit origin for assessment monitoring. See [dependency discovery](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies) and [deployment settings](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy).
+
+### Capacity, storage and launch checks
+
+- Start a low-concurrency pilot around **2 vCPUs and 8 GiB RAM** on a paid backend instance. Budget **4 vCPUs and 16 GiB** if video and matching requests overlap. These are planning estimates. Measure peak RSS, CPU, cold starts and request latency with representative files before sizing production. Free-tier operation has not been validated.
+- Allow several GiB of temporary space for model caches and media processing. MiniLM and Faster Whisper download on first use. Permit outbound HTTPS to Hugging Face and its download hosts. The default cache under `/home/intellihire/.cache` can disappear on restart. First requests may exceed UI timeouts. Extra workers duplicate model memory.
+- Start with **10–20 GiB** of private media storage for a small demo and monitor usage. A hundred 100 MiB videos alone use about 9.8 GiB. Add room for resumes, retained versions and growth. Back up media separately from Neon.
+- Without the disk, Render can discard uploads on restart or redeploy. Neon retains database records and file references, not the files. Mounting only the video directory leaves resumes vulnerable. A [Render persistent disk](https://render.com/docs/disks) limits the service to one instance and prevents zero-downtime deploys.
+- Before real use, verify private file access, auth and database connectivity, cold ML requests, provider-backed grading and HTTPS device checks with synthetic data. Restrict access, API docs and signup, and apply rate limits to authentication, uploads and inference. A private Streamlit app alone does not protect the public Render URL. Review candidate consent, logging and retention before inviting applicants.
 
 ## Licensing and third-party notices
 

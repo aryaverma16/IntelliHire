@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
+if TYPE_CHECKING:
+    import numpy as np
 
 from .model_registry import get_sentence_transformer
 
@@ -131,6 +131,8 @@ def build_job_embedding_segments(title: str | None, description: str | None, str
 
 
 def _unit(vector: np.ndarray) -> np.ndarray:
+    import numpy as np
+
     norm = np.linalg.norm(vector)
     if not np.isfinite(norm) or norm <= 1e-12:
         raise EmbeddingError("Embedding is a zero or invalid vector.")
@@ -151,6 +153,8 @@ def generate_embedding(segments: list[str]) -> tuple[list[float] | None, list[st
     if len(chunks) > 96:
         chunks = chunks[:96]
         warnings.append("Long document was truncated for embedding generation.")
+    import numpy as np
+
     model = get_sentence_transformer()
     encoded = np.asarray(model.encode(chunks, convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False), dtype=np.float64)
     if encoded.ndim != 2 or encoded.shape[1] != EXPECTED_DIMENSIONS or not np.isfinite(encoded).all():
@@ -171,6 +175,9 @@ def generate_embedding(segments: list[str]) -> tuple[list[float] | None, list[st
 
 
 def cosine_similarity_score(left: Any, right: Any) -> tuple[float, list[str]]:
+    import numpy as np
+    from sklearn.metrics.pairwise import cosine_similarity
+
     warnings: list[str] = []
     try:
         a, b = np.asarray(left, dtype=np.float64), np.asarray(right, dtype=np.float64)

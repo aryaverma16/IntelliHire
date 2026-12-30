@@ -356,6 +356,12 @@ def _assert_auth_configured() -> None:
         ) from exc
 
 
+@app.get("/healthz", include_in_schema=False)
+async def health_check():
+    """Process liveness only. Never query PostgreSQL or initialize models."""
+    return {"status": "ok"}
+
+
 @app.get("/")
 def root():
     return {"message": "Welcome to IntelliHire API", "status": "running"}

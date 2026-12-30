@@ -1,0 +1,13 @@
+# Deny by default, including .git, .env*, virtualenvs, uploads, PostgreSQL
+# data, local caches, frontend, tests, model weights and build outputs.
+**
+!Dockerfile
+!backend/
+backend/**
+!backend/requirements.txt
+!backend/app/
+backend/app/**
+!backend/app/*.py
+backend/app/test_*.py
+backend/app/*secret*.py
+backend/app/*credential*.py

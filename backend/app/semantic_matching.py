@@ -1,5 +1,3 @@
-from sklearn.metrics.pairwise import cosine_similarity
-
 from .model_registry import get_sentence_transformer
 
 
@@ -36,6 +34,8 @@ def calculate_similarity(
 
     if not text2 or not text2.strip():
         return 0.0
+
+    from sklearn.metrics.pairwise import cosine_similarity
 
     embedding1 = generate_embedding(text1)
     embedding2 = generate_embedding(text2)

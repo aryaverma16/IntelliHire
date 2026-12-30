@@ -1,4 +1,6 @@
 import io
+import sys
+from types import SimpleNamespace
 
 from docx import Document
 import pytest
@@ -25,7 +27,7 @@ def test_sentence_transformer_is_lazily_loaded_once(monkeypatch):
         created.append(name)
         return FakeModel()
 
-    monkeypatch.setattr(model_registry, "SentenceTransformer", create)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=create))
     first = model_registry.get_sentence_transformer()
     second = model_registry.get_sentence_transformer()
     assert first is second
