@@ -186,8 +186,8 @@ def _log_resume_extraction_failure(exc: Exception) -> None:
 
 
 app = FastAPI(
-    title="IntelliHire API",
-    description="AI-powered recruitment decision-support platform",
+    title="IntelliHire – AI-Powered Recruitment & Assessment Platform",
+    description="API for job applications, candidate evaluation, interview scheduling and written assessments.",
     version="2.0.0",
 )
 

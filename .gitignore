@@ -122,3 +122,12 @@ IntelliHire_Source.zip
 # Exploratory scripts that query/print real local candidate records.
 # Maintained automated tests live under tests/.
 backend/app/test_*.py
+
+# Private keys, local service credentials and notebook checkpoints
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+.ipynb_checkpoints/

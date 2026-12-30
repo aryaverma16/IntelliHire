@@ -11,7 +11,9 @@ from streamlit_app.proctoring import check_devices
 from streamlit_app.api_client import APIRequestFailure, api_request, build_recruiter_assistant_payload
 
 
-st.set_page_config(page_title="IntelliHire", page_icon="💼", layout="wide")
+PROJECT_TITLE = "IntelliHire – AI-Powered Recruitment & Assessment Platform"
+
+st.set_page_config(page_title=PROJECT_TITLE, page_icon="💼", layout="wide")
 
 
 def _landing_styles():
@@ -106,11 +108,11 @@ def landing_page():
     st.markdown("<br>", unsafe_allow_html=True)
     hero, preview = st.columns([1.12, .88], gap="large", vertical_alignment="center")
     with hero:
-        st.markdown('<div class="ih-eyebrow">Explainable AI for recruitment</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="ih-eyebrow">{escape(PROJECT_TITLE)}</div>', unsafe_allow_html=True)
         st.markdown('<h1 class="ih-hero-title">Smarter Hiring.<br><span class="ih-gradient-text">Backed by Explainable AI.</span></h1>', unsafe_allow_html=True)
         st.markdown(
-            '<p class="ih-lede">Transform recruitment with intelligent resume analysis, semantic job matching, '
-            'evidence-based video assessment and transparent candidate rankings.</p>',
+            '<p class="ih-lede">Match resumes to job requirements, review video introductions, '
+            'schedule interviews and grade written assessments in one place.</p>',
             unsafe_allow_html=True,
         )
         action, explore = st.columns([1, 1.15])
@@ -204,7 +206,7 @@ def landing_page():
     st.markdown("<br><br>", unsafe_allow_html=True)
     st.markdown(
         '<div class="ih-footer"><span class="ih-brand"><span class="ih-brand-mark">✦</span>IntelliHire</span>'
-        '<p>Explainable AI for recruitment decision support.</p>'
+        '<p>AI-Powered Recruitment &amp; Assessment Platform</p>'
         '<div class="ih-nav"><a href="#home">Home</a><a href="#features">Features</a>'
         '<a href="#how-it-works">How It Works</a><a href="#about">About</a></div></div>',
         unsafe_allow_html=True,
@@ -468,6 +470,7 @@ def fetch_current_user():
 def dashboard_sidebar(user: dict):
     _dashboard_styles()
     st.sidebar.title("IntelliHire")
+    st.sidebar.caption("AI-Powered Recruitment & Assessment Platform")
     st.sidebar.markdown("### Workspace")
     st.sidebar.write(f"**{user.get('name') or 'Account'}**")
     st.sidebar.caption(f"{str(user.get('role', 'user')).title()} account")

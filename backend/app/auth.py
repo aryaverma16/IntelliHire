@@ -44,11 +44,15 @@ class TokenClaims:
 
 def _jwt_secret() -> bytes:
     secret = os.getenv("JWT_SECRET_KEY", "")
-    if len(secret.encode("utf-8")) < 32:
+    # Reject the previously published sample even in existing installations.
+    encoded = secret.encode("utf-8")
+    if len(encoded) < 32 or hashlib.sha256(encoded).hexdigest() == (
+        "c26b6f562ed36404e8e3b9a6628551cd70a77a20afb87341d03f0872553e113c"
+    ):
         raise AuthConfigurationError(
-            "JWT_SECRET_KEY must be configured with at least 32 bytes"
+            "JWT_SECRET_KEY must be configured with at least 32 bytes of independent random data"
         )
-    return secret.encode("utf-8")
+    return encoded
 
 
 def access_token_lifetime() -> int:

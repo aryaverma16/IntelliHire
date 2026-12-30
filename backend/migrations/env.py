@@ -5,8 +5,9 @@ import sys
 from alembic import context
 
 config = context.config
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# An embedding process supplying a connection owns its logging configuration.
+if config.config_file_name is not None and config.attributes.get("connection") is None:
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 backend_root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(backend_root))

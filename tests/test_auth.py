@@ -102,3 +102,14 @@ def test_legacy_user_can_set_password_with_one_time_token(client, db_session):
         "/auth/login",
         json={"email": email, "password": "New-Legacy-Password-2026"},
     ).status_code == 200
+
+
+def test_example_environment_has_no_signing_key(monkeypatch):
+    from dotenv import dotenv_values
+    import pytest
+
+    sample = dotenv_values(auth.PROJECT_ROOT / ".env.example")
+    assert sample["JWT_SECRET_KEY"] == ""
+    monkeypatch.setenv("JWT_SECRET_KEY", sample["JWT_SECRET_KEY"])
+    with pytest.raises(auth.AuthConfigurationError):
+        auth._jwt_secret()

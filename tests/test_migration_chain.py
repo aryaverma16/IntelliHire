@@ -870,7 +870,7 @@ def test_normal_application_engine_and_session_factory_initialize_lazily(monkeyp
         monkeypatch.setattr(
             database,
             "create_engine",
-            lambda url: create_calls.append(url) or fake_engine,
+            lambda url, **options: create_calls.append(url) or fake_engine,
         )
 
         session = database.SessionLocal()
@@ -909,7 +909,8 @@ def test_concurrent_engine_requests_create_one_shared_engine(monkeypatch):
         calls_lock = Lock()
         monkeypatch.setattr(database, "_engine", None)
 
-        def build_engine(url):
+        def build_engine(url, **options):
+            assert options["hide_parameters"] and options["pool_pre_ping"]
             with calls_lock:
                 calls.append(url)
             time.sleep(0.01)

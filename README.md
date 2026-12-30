@@ -1,6 +1,6 @@
-# IntelliHire — AI-Powered Recruitment Decision Support System
+# IntelliHire – AI-Powered Recruitment & Assessment Platform
 
-IntelliHire is a final-year project prototype that helps candidates and recruiters organize job-relevant application evidence. It combines resume extraction, job matching, local video transcription, transparent scoring, and optional evidence-grounded generative AI. **It supports human recruitment decisions; it does not make hiring decisions autonomously.**
+IntelliHire brings job applications, interview scheduling and written assessments into a single workflow for candidates and recruiters. This final-year project combines resume analysis, semantic matching, local video transcription and optional AI assistance. **Recruiters make the hiring decisions.**
 
 ## Overview
 
@@ -15,14 +15,15 @@ Recruiters often review resumes, job requirements, and candidate introductions i
 - Optional video introduction upload, local faster-whisper transcription, timestamped transcript intelligence, and recruiter-facing video evidence scoring.
 - Versioned unified evaluations and ranking based on current saved evaluations.
 - Optional recruiter evidence Q&A and candidate interview-practice question generation through an OpenAI-compatible provider.
+- Interview scheduling, timed written assessments, objective scoring, provider-assisted short-answer grading and advisory browser events.
 
 ### Candidate workflow
 
-Register or log in, upload a resume, review available analysis, browse jobs, submit an application, optionally add a video introduction, track application status, and generate interview-practice questions for an application. Preparation material is session-scoped and is not a hiring score.
+Register or log in, upload a resume, review available analysis, browse jobs, submit an application, optionally add a video introduction, track application status, and generate interview-practice questions for an application. Accept an interview invitation and complete the timed written assessment during the scheduled window. Preparation material is session-scoped and is not a hiring score.
 
 ### Recruiter workflow
 
-Register or log in, create and manage jobs, review applications for owned jobs, inspect resume/matching/video evidence, generate or retrieve saved evaluations, review eligible rankings, update application status, and ask job-scoped questions about retrieved evidence.
+Register or log in, create and manage jobs, review applications for owned jobs, inspect resume/matching/video evidence, generate or retrieve saved evaluations, review eligible rankings, update application status, and ask job-scoped questions about retrieved evidence. Schedule interviews, generate written assessments and review responses, grades and advisory monitoring events.
 
 ### Architecture
 
@@ -35,6 +36,7 @@ FastAPI routes ─ SQLAlchemy ─ PostgreSQL
      ├─ PDF/DOCX extraction and structured analysis
      ├─ ATS scoring and Sentence Transformers matching
      ├─ FFmpeg/FFprobe + local faster-whisper processing
+     ├─ Interview scheduling, written assessments, grading and monitoring
      └─ Optional OpenAI-compatible generative AI provider
 ```
 
@@ -48,13 +50,15 @@ FastAPI routes ─ SQLAlchemy ─ PostgreSQL
 | Video | FFmpeg/FFprobe, faster-whisper (local CPU/int8 defaults) |
 | Generative AI | Optional OpenAI-compatible chat-completions endpoint; configured on the backend |
 
+The browser connects to Streamlit. Its Python process sends bearer-authenticated requests to FastAPI, which owns database access, private files and provider calls. Browser device checks send event metadata through Streamlit. PostgreSQL stores assessment state and results. Resume and video files live on the API filesystem.
+
 The primary maintained test suite is in `tests/`. The supported UI is Streamlit.
 
 ## Requirements
 
 - Python 3.12 or newer (recent local checks used Python 3.13.9; validate other versions in the target environment)
 - PostgreSQL database; use a runtime role for application access and a separately controlled role for migrations
-- Dependencies from `requirements.txt`
+- Dependencies from `requirements.txt`, system libpq for psycopg, and Node.js 20+ for browser component tests
 - FFmpeg and FFprobe for video processing
 - Hugging Face access on first use of `all-MiniLM-L6-v2`, unless the model is already cached
 
@@ -70,18 +74,20 @@ python -m pip install -r requirements.txt
 
 Create `.env` from `.env.example` only if `.env` does not already exist. If it exists, preserve it and add or update only the required settings. Never commit `.env` or place real credentials in `.env.example`.
 
-Required settings:
+Create an empty PostgreSQL database (for example, `createdb intellihire` with a local role allowed to create databases). Configure the URL with a role that owns the new schema for the initial migration. Run the [migration](#database-migration) before starting either service. Use a restricted application role with schema usage, table DML and sequence privileges afterward.
+
+### Core settings
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | PostgreSQL SQLAlchemy URL, for example `postgresql+psycopg://USER:PASSWORD@localhost:5432/intellihire`. |
-| `JWT_SECRET_KEY` | Random secret of at least 32 bytes used to sign access tokens. Generate one locally with `python -c 'import secrets; print(secrets.token_urlsafe(48))'`. |
+| `JWT_SECRET_KEY` | Random secret of at least 32 bytes used to sign access tokens. Generate a unique random value in a secret manager. The sample is intentionally blank. |
 | `JWT_ACCESS_TOKEN_MINUTES` | Access token lifetime in minutes, from 5 through 120; defaults to 15. |
 | `INTELLIHIRE_API_HOST` | FastAPI bind address; defaults to `127.0.0.1`. |
 | `INTELLIHIRE_API_PORT` | FastAPI port; defaults to `8001`. |
 | `INTELLIHIRE_API_URL` | Optional complete API URL override for Streamlit. If omitted, the frontend derives it from host and port. |
 
-The API will refuse registration and login if `JWT_SECRET_KEY` is missing or shorter than 32 bytes. Do not share the secret.
+The API will refuse registration and login if `JWT_SECRET_KEY` is missing or shorter than 32 bytes. Replace the former example key everywhere before upgrading. It is now rejected. Rotating keys invalidates outstanding access tokens.
 
 ## Start the application
 
@@ -111,7 +117,7 @@ cd backend
 python -m app.setup_tokens --email user@example.com
 ```
 
-The command prints the one-time token to the local terminal; deliver it to that account owner securely. The token expires after 24 hours by default (configurable up to 72 hours) and can be used once. The legacy account with an unsupported role remains in the database and needs an administrator to resolve its role before it can use the application.
+The command prints the one-time token to the local terminal; deliver it to that account owner securely. The token expires after 24 hours by default (configurable up to 72 hours) and can be used once. An administrator must resolve unsupported legacy roles before those accounts can sign in.
 
 ## Database migration
 
@@ -130,13 +136,17 @@ Apply migrations forward with Alembic. The Phase 2 integrity migration is delibe
 
 ## Tests
 
-Tests require the dedicated PostgreSQL database `intellihire_functional_test`. Never point `TEST_DATABASE_URL` at a development, production, or legacy database. The fixture verifies the configured database name and connected PostgreSQL server identity before creating its schema. Set `TEST_DATABASE_URL` only for the pytest process, using local credentials that are not committed, then run:
+Tests require the dedicated PostgreSQL database `intellihire_functional_test`. Never point `TEST_DATABASE_URL` at a development, production, or legacy database. The fixture verifies the configured database name and connected PostgreSQL server identity before creating its schema. Keep test credentials in a local test environment and out of deployment secrets.
 
 ```bash
-TEST_DATABASE_URL='postgresql+psycopg://USER:PASSWORD@localhost:5432/intellihire_functional_test' .venv/bin/python -m pytest -q
+# Once, on the local test server
+createdb intellihire_functional_test
+# Set TEST_DATABASE_URL in the ignored .env before running
+INTELLIHIRE_RAG_API_KEY='' python -m pytest -q
+node --test tests/proctoring.test.mjs
 ```
 
-Use the actual local URL in your terminal; the example above is a placeholder. The fixture requires the exact `intellihire_functional_test` database name, rejects the development and legacy test database names, verifies the connected database name and resolved server address/port before creating the test schema, and wraps each test in a transaction that is rolled back. Migration-chain tests are opt-in and disabled in the command above; they require a separate administrative URL and explicit server allowlist, and create UUID-named disposable databases.
+Use a PostgreSQL TCP URL with the exact database name above. The fixture verifies the connected database and server before schema creation and rolls back test transactions. The default run skips eight migration cases. For full coverage, provision an isolated test cluster with an additional empty administrative database named `intellihire_migration_test_admin`. Export `MIGRATION_TEST_DATABASE_URL` for a test-only role with database creation rights, `MIGRATION_TEST_ALLOWED_SERVERS` with its exact host and port (for example `127.0.0.1:5432`), and `RUN_MIGRATION_TESTS=1`. Repeat pytest. These tests create and drop disposable databases. Keep administrative credentials out of the application environment.
 
 ## Security and data handling notes
 
@@ -387,9 +397,27 @@ For a portfolio demonstration before the public safeguards are complete, prefer 
 
 This repository documents a local Streamlit + FastAPI + PostgreSQL application. A public cloud deployment has not been established by these instructions. Streamlit Community Cloud can host the UI, but the full backend workload needs a separate persistent API service, PostgreSQL, private file storage, FFmpeg/FFprobe, and enough memory/CPU for PyTorch, Sentence Transformers, and Whisper. A low-memory free API tier is not suitable for the complete video/ML workload. Configure platform secrets rather than committing environment files; use a fresh deployment database and a separately controlled migration release step.
 
+### Cloud configuration
+
+- Run Streamlit on port 8501 behind HTTPS with WebSocket support. Keep XSRF protection enabled. Allow camera and microphone for the UI origin and check iframe permissions if embedded.
+- Run `python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8001` on a private network. Set the UI’s `INTELLIHIRE_API_URL` to the reachable service URL. Loopback only works for a shared network namespace. Direct Uvicorn commands use their CLI flags. Restrict API documentation and apply login, signup, upload and inference limits at ingress. Restrict access to trusted users while recruiter signup is open.
+- Use certificate-verified PostgreSQL TLS, backups and a separate migration job. Mount private persistent storage at the project’s `uploads/` on the API service. Share it across replicas or start with one instance. Pre-cache models and allow enough request time for synchronous processing. Exclude local secrets, uploads, notebooks and Git metadata from container builds.
+- Before using real records, review provider retention, candidate consent, log redaction and deletion policies. Smoke-test device denial, recovery, expiry and submission over the deployed HTTPS origin.
+
 ## Licensing and third-party notices
 
-No project license is currently included. Until the project owner and any academic institution approve a license, the repository should be treated as all-rights-reserved despite being publicly visible. Review ownership of project code, logos/images, generated assets, and institutional requirements before choosing a license. Python and Node dependencies retain their own licenses; review them and include any required notices before redistribution.
+This repository includes no project license. Confirm permission to publish with contributors and any relevant institution. The separate Knapsack optimization notebook is unrelated to IntelliHire and has no recorded license in this repository. Check its provenance separately. Historical commits also contain frontend artwork and React and Vite assets.
+
+The following inventory covers direct requirements from the audited Python environment. License identifiers come from installed package metadata. They apply to the named dependencies only.
+
+| License | Packages |
+|---|---|
+| MIT | FastAPI, SQLAlchemy, Pydantic, python-docx, faster-whisper, Alembic, pytest, pytest-socket |
+| BSD-3-Clause | Uvicorn, pypdf, scikit-learn, python-dotenv, PyAV (av), HTTPX |
+| Apache-2.0 | Streamlit, sentence-transformers, python-multipart, Requests |
+| LGPL-3.0-only | psycopg |
+
+Before distributing a built image, review the actual transitive packages, libpq, FFmpeg build and codecs, and model artifacts (all-MiniLM-L6-v2 and the selected faster-whisper checkpoint). Retain the applicable license texts, copyright notices and attribution files with redistributed components. This inventory does not cover bundled binaries or model weights.
 
 ## Future improvements
 
@@ -403,11 +431,13 @@ No project license is currently included. Until the project owner and any academ
 ## Project layout
 
 - `backend/app/`: FastAPI routes, SQLAlchemy models, schemas, authentication, resume processing, and scoring.
-- `backend/migrations/`: Alembic migration environment and additive Phase 2–5 schema migrations.
+- `backend/migrations/`: Alembic migration environment and schema migrations through assessment proctoring.
 - `streamlit_app/`: Streamlit UI and shared API client/configuration.
 - `tests/`: database-isolated API and integration tests.
 
-## Phase 1 written assessment monitoring
+## Written assessments and monitoring
+
+The recruiter schedules an interview and the candidate accepts it. Assessment generation and grading nonblank short answers require the configured `INTELLIHIRE_RAG_*` provider. Grading sends the question, expected answer, criteria and candidate response to that provider. Review generated questions and marks before use. Objective grading runs locally on submission. The server checks the scheduled window and serializes changes with a schedule row lock. Expired attempts are finalized on relevant requests, including recruiter results access. There is no background deadline worker.
 
 Use HTTPS or localhost and a browser supporting MediaDevices, Page Visibility and
 crypto.randomUUID. The Streamlit v2 component runs in the assessment page.
@@ -419,7 +449,7 @@ No device identifiers, tab URLs, biometric data or free-text reports are collect
 Before launching the updated backend, confirm that DATABASE_URL targets the intended
 non-production environment. With the project virtual environment active, run
 `cd backend && alembic upgrade head`. Revision `f328ba109cd2` follows
-`d9e130028df3` and adds only the proctoring_events table and its indexes.
+`d9e130028df3` and adds only the `proctoring_events` table and its indexes.
 Downgrading drops the table and its history. Deleting a submission cascades to its
 events. Review retention requirements before operational use.
 

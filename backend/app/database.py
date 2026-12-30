@@ -37,7 +37,7 @@ def get_engine():
     if _engine is None:
         with _engine_lock:
             if _engine is None:
-                _engine = create_engine(DATABASE_URL)
+                _engine = create_engine(DATABASE_URL, hide_parameters=True, pool_pre_ping=True)
     return _engine
 
 
