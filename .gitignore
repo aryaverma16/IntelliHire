@@ -36,6 +36,14 @@ htmlcov/
 coverage.xml
 *.cover
 
+# Local PostgreSQL clusters and container volumes
+pgdata/
+pg_data/
+postgres-data/
+postgres_data/
+postgresql-data/
+postgresql_data/
+
 # Local databases, backups, and database exports
 *.db
 *.db-*

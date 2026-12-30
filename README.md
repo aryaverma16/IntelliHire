@@ -23,7 +23,7 @@ Register or log in, upload a resume, review available analysis, browse jobs, sub
 
 ### Recruiter workflow
 
-Register or log in, create and manage jobs, review applications for owned jobs, inspect resume/matching/video evidence, generate or retrieve saved evaluations, review eligible rankings, update application status, and ask job-scoped questions about retrieved evidence. Schedule interviews, generate written assessments and review responses, grades and advisory monitoring events.
+Register or log in, create and manage jobs, review applications for owned jobs, inspect resume/matching/video evidence, generate or retrieve saved evaluations, review eligible rankings, update application status, and ask job-scoped questions about retrieved evidence. Shortlist a candidate to trigger automatic scheduling, then review submitted answers, grades and advisory monitoring events.
 
 ### Architecture
 
@@ -174,7 +174,7 @@ Authenticated endpoints (recruiters are scoped to their own jobs; candidates to 
 - `GET /applications/{application_id}/match` retrieves a saved result and reports whether the source has changed.
 - Existing `GET /applications/{application_id}/analysis` remains the legacy scoring endpoint.
 
-Apply the Phase 4 schema with `cd backend && alembic upgrade head`. The migration only creates the new table and indexes; it does not rewrite or remove existing records. Set `TEST_DATABASE_URL` to a dedicated PostgreSQL database with `test` in its name and distinct from `DATABASE_URL`, then run `python -m pytest -q` from the project root. The test fixture refuses to target the configured development database.
+The Phase 4 revision adds the matching table and indexes. Follow the [migration instructions](#database-migration) for the full schema and use only `intellihire_functional_test` for the [functional tests](#tests).
 
 ## Phase 5: ATS and candidate scoring
 
@@ -308,7 +308,7 @@ For explicitly classified mandatory/preferred requirements, specific examples ar
 
 Recruiters can generate/refresh with `POST /applications/{application_id}/video-score`, retrieve the latest saved result with `GET /applications/{application_id}/video-score`, or explicitly request recalculation with `POST /applications/{application_id}/video-score/reanalyze`. Recalculation creates a new versioned historical record when the source fingerprint changes; it does not overwrite older results. Candidates cannot access these recruiter-only score endpoints. A saved score is stale if its active video/transcript, Phase 6.2 analysis, resume analysis, JD analysis, scoring weights, or scoring algorithm version changes. The dashboard retrieves saved state without generating a score during page load.
 
-Apply the additive migration from `backend/` with `alembic upgrade head`; it adds only `video_evidence_scores` and can be reversed with `alembic downgrade 20261120_phase62_vidintel`. To change weights, configure the JSON environment variable and restart FastAPI. When changing methodology, update `VIDEO_EVIDENCE_SCORING_VERSION` in `backend/app/analysis_versions.py` so old rows remain identifiable and stale.
+The video evidence revision adds `video_evidence_scores`. Follow the [migration instructions](#database-migration) for the full schema. To change video evidence weights, configure `INTELLIHIRE_VIDEO_EVIDENCE_WEIGHTS` and restart FastAPI. When changing methodology, update `VIDEO_EVIDENCE_SCORING_VERSION` in `backend/app/analysis_versions.py` so old rows remain identifiable and stale.
 
 ## Unified two-component candidate evaluation
 
@@ -384,8 +384,8 @@ The feature does not score candidates, modify matching/scoring results, or expos
 
 - Scores and extracted claims are decision-support evidence, not proof of competence, job performance, or suitability. Recruiters remain responsible for decisions and should verify source evidence.
 - The system is designed to exclude protected traits and video characteristics from scoring. Short transcripts may omit information; an unaddressed requirement is not proof that a candidate lacks it.
-- Resume and transcript-derived evidence may be sent to the configured external generative-AI provider for optional Q&A or interview preparation. Configure only a provider approved for this data, disclose the processing to users, and review its retention terms. Provider use is optional; generation is unavailable without valid configuration.
-- Registration is available through the application and there is no built-in rate limiting or public abuse-prevention layer. Do not expose an unrestricted public instance with real candidate records until registration policy, rate limits, consent, retention, and deletion controls are addressed.
+- The configured external AI provider may receive resume and transcript evidence for Q&A or interview preparation, application evidence for assessment generation and candidate answers for short-answer grading. Configure only a provider approved for this data, disclose the processing to users, and review its retention terms. Provider use is optional; generation is unavailable without valid configuration.
+- Registration is available through the application and there are no general signup or login rate limits. Proctoring event limits apply only to monitoring reports. Do not expose an unrestricted public instance with real candidate records until registration policy, rate limits, consent, retention, and deletion controls are addressed.
 - Uploads are stored on the backend filesystem. Cloud instances with ephemeral disks need a private persistent or object-storage design before relying on uploaded files across deploys or restarts. Do not put upload directories in a public/static web root.
 - Uploaded files and historical video records are retained by current application behavior; comprehensive account/data deletion and retention workflows are not provided.
 - Scanned PDFs requiring OCR are identified, but OCR is not implemented. Sentence Transformer and Whisper models may download on first use, increasing startup latency and memory/CPU requirements.
@@ -406,7 +406,7 @@ This repository documents a local Streamlit + FastAPI + PostgreSQL application. 
 
 ## Licensing and third-party notices
 
-This repository includes no project license. Confirm permission to publish with contributors and any relevant institution. The separate Knapsack optimization notebook is unrelated to IntelliHire and has no recorded license in this repository. Check its provenance separately. Historical commits also contain frontend artwork and React and Vite assets.
+This repository includes no project license. Confirm permission to publish with contributors and any relevant institution. The unrelated Knapsack notebook remains in Git history. The project removed its original React frontend in `68c69cb`. The five artwork files in `3f97618` match the [create-vite React template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react). Review the [upstream copyright and permission notice](https://github.com/vitejs/vite/blob/main/packages/create-vite/LICENSE) and any brand-specific terms before redistributing those historical assets. The current Streamlit UI does not use them.
 
 The following inventory covers direct requirements from the audited Python environment. License identifiers come from installed package metadata. They apply to the named dependencies only.
 
@@ -437,7 +437,7 @@ Before distributing a built image, review the actual transitive packages, libpq,
 
 ## Written assessments and monitoring
 
-The recruiter schedules an interview and the candidate accepts it. Assessment generation and grading nonblank short answers require the configured `INTELLIHIRE_RAG_*` provider. Grading sends the question, expected answer, criteria and candidate response to that provider. Review generated questions and marks before use. Objective grading runs locally on submission. The server checks the scheduled window and serializes changes with a schedule row lock. Expired attempts are finalized on relevant requests, including recruiter results access. There is no background deadline worker.
+Shortlisting automatically schedules a 30-minute slot if the application has no active interview. The candidate can accept or decline. Acceptance triggers written assessment generation. If generation fails, the invitation stays accepted and the candidate can retry generation before the scheduled start. Assessment generation and grading nonblank short answers require the configured `INTELLIHIRE_RAG_*` provider. Grading sends the question, expected answer, criteria and candidate response to that provider. Review generated questions and marks before use. Objective grading runs locally on submission. The server checks the scheduled window and serializes changes with a schedule row lock. Expired attempts are finalized on relevant requests, including recruiter results access. There is no background deadline worker.
 
 Use HTTPS or localhost and a browser supporting MediaDevices, Page Visibility and
 crypto.randomUUID. The Streamlit v2 component runs in the assessment page.
